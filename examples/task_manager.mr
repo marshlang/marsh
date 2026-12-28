@@ -1,0 +1,126 @@
+import std.io;
+
+@error
+enum TaskError {
+    EmptyTitle,
+    NotFound,
+    AlreadyDone,
+}
+
+enum Priority {
+    Low,
+    Medium,
+    High,
+}
+
+interface IPrintable {
+    string Format();
+}
+
+class Task(pub int Id, pub string Title, pub Priority Level) : IPrintable {
+    priv bool done = false;
+
+    pub bool IsDone() {
+        return done;
+    }
+
+    pub void!TaskError Complete() {
+        if done {
+            fail TaskError.AlreadyDone;
+        }
+        done = true;
+    }
+
+    pub string Format() {
+        var mark = "[ ]";
+        if done {
+            mark = "[x]";
+        }
+        return $"{mark} #{Id} ({Level}) {Title}";
+    }
+}
+
+class TaskStore {
+    priv List<Task> tasks = [];
+    priv Map<int, Task> byId = {};
+    priv int nextId = 1;
+
+    pub Task!TaskError Add(string rawTitle, Priority level) {
+        var title = rawTitle.Trim();
+        if title.Len() == 0 {
+            fail TaskError.EmptyTitle;
+        }
+        var task = new Task(nextId, title, level);
+        tasks.Add(task);
+        byId.Set(nextId, task);
+        nextId += 1;
+        return task;
+    }
+
+    pub void!TaskError Complete(int id) {
+        if !byId.ContainsKey(id) {
+            fail TaskError.NotFound;
+        }
+        var t = byId[id];
+        t.Complete()?;
+    }
+
+    pub int CountDone() {
+        var total = 0;
+        for var i = 0; i < tasks.Len(); i += 1 {
+            if tasks[i].IsDone() {
+                total += 1;
+            }
+        }
+        return total;
+    }
+
+    pub void PrintAll() {
+        for var i = 0; i < tasks.Len(); i += 1 {
+            println(tasks[i].Format());
+        }
+    }
+}
+
+int tryEmpty(TaskStore store) {
+    store.Add("   ", Priority.Low) or err {
+        if err == TaskError.EmptyTitle {
+            println("Validation ok: empty title rejected");
+        }
+        return 1;
+    };
+    return 0;
+}
+
+int tryDoubleComplete(TaskStore store, int id) {
+    store.Complete(id) or err {
+        if err == TaskError.AlreadyDone {
+            println("Validation ok: double-complete rejected");
+        }
+        return 1;
+    };
+    return 0;
+}
+
+int main() {
+    var store = new TaskStore();
+    tryEmpty(store);
+
+    var t1 = store.Add("  Write lexer  ", Priority.High) or err {
+        eprintln($"Unexpected error: {err}");
+        return 1;
+    };
+    var t2 = store.Add("Design GC", Priority.Medium) or err {
+        eprintln($"Unexpected error: {err}");
+        return 1;
+    };
+
+    store.Complete(t1.Id) or err {
+        eprintln($"Complete failed: {err}");
+        return 1;
+    };
+    tryDoubleComplete(store, t1.Id);
+    store.PrintAll();
+    println($"Done: {store.CountDone()}/{t2.Id}");
+    return 0;
+}
