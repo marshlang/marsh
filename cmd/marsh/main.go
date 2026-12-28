@@ -7,6 +7,7 @@ import (
 	"github.com/marshlang/marsh/internal/bytecode"
 	"github.com/marshlang/marsh/internal/checker"
 	"github.com/marshlang/marsh/internal/compiler"
+	"github.com/marshlang/marsh/internal/diag"
 	"github.com/marshlang/marsh/internal/ir"
 	"github.com/marshlang/marsh/internal/loader"
 	"github.com/marshlang/marsh/internal/vm"
@@ -91,7 +92,7 @@ func frontend(path string, stderr *os.File) (*ir.Program, bool) {
 	prog, checkErrs := checker.New().CheckFile(file)
 	if len(checkErrs) > 0 {
 		for _, e := range checkErrs {
-			fmt.Fprintln(stderr, e)
+			fmt.Fprintln(stderr, diag.Format(e.Span, "type error", e.Message))
 		}
 		return nil, false
 	}

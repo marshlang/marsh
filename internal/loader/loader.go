@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/marshlang/marsh/internal/ast"
+	"github.com/marshlang/marsh/internal/diag"
 	"github.com/marshlang/marsh/internal/lexer"
 	"github.com/marshlang/marsh/internal/parser"
 )
@@ -70,12 +71,20 @@ func (l *Loader) visit(absPath, displayPath string) error {
 
 	tokens, lexErrs := lexer.New(displayPath, string(data)).Tokenize()
 	if len(lexErrs) > 0 {
-		return fmt.Errorf("%s", joinErrors(lexErrs))
+		lines := make([]string, len(lexErrs))
+		for i, e := range lexErrs {
+			lines[i] = diag.FormatWithSource(e.Span, string(data), "lex error", e.Message)
+		}
+		return fmt.Errorf("%s", strings.Join(lines, "\n"))
 	}
 
 	file, parseErrs := parser.New(displayPath, tokens).ParseFile()
 	if len(parseErrs) > 0 {
-		return fmt.Errorf("%s", joinErrors(parseErrs))
+		lines := make([]string, len(parseErrs))
+		for i, e := range parseErrs {
+			lines[i] = diag.FormatWithSource(e.Span, string(data), "parse error", e.Message)
+		}
+		return fmt.Errorf("%s", strings.Join(lines, "\n"))
 	}
 
 	l.states[absPath] = stateVisiting
@@ -131,12 +140,4 @@ func (l *Loader) formatCycle(target string) string {
 	}
 	parts = append(parts, filepath.Base(target))
 	return strings.Join(parts, " -> ")
-}
-
-func joinErrors[T error](errs []T) string {
-	lines := make([]string, len(errs))
-	for i, e := range errs {
-		lines[i] = e.Error()
-	}
-	return strings.Join(lines, "\n")
 }
