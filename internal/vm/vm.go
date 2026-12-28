@@ -1,0 +1,433 @@
+package vm
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/marshlang/marsh/internal/bytecode"
+)
+
+type frame struct {
+	fn     *bytecode.FuncInfo
+	pc     int
+	locals []bytecode.Value
+}
+
+// VM executes compiled Marsh bytecode.
+type VM struct {
+	mod    *bytecode.Module
+	stack  []bytecode.Value
+	frames []frame
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// New creates a new VM instance for the given compiled module.
+func New(mod *bytecode.Module) *VM {
+	return &VM{
+		mod:    mod,
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+	}
+}
+
+func (v *VM) push(val bytecode.Value) {
+	v.stack = append(v.stack, val)
+}
+
+func (v *VM) pop() bytecode.Value {
+	top := v.stack[len(v.stack)-1]
+	v.stack = v.stack[:len(v.stack)-1]
+	return top
+}
+
+func (v *VM) peek() bytecode.Value {
+	return v.stack[len(v.stack)-1]
+}
+
+// Run executes the module's main function and returns the integer exit code.
+func (v *VM) Run() (int, error) {
+	if v.mod.MainIndex < 0 || v.mod.MainIndex >= len(v.mod.Functions) {
+		return 1, fmt.Errorf("runtime error: invalid main function index")
+	}
+
+	mainFn := v.mod.Functions[v.mod.MainIndex]
+	v.frames = append(v.frames, frame{
+		fn:     mainFn,
+		locals: make([]bytecode.Value, mainFn.LocalCount),
+	})
+
+	for len(v.frames) > 0 {
+		fr := &v.frames[len(v.frames)-1]
+		if fr.pc >= len(fr.fn.Code) {
+			v.frames = v.frames[:len(v.frames)-1]
+			v.push(bytecode.NullValue())
+			continue
+		}
+		ins := fr.fn.Code[fr.pc]
+		fr.pc++
+
+		switch ins.Op {
+		case bytecode.OpConst:
+			v.push(fr.fn.Constants[ins.A])
+		case bytecode.OpNull:
+			v.push(bytecode.NullValue())
+		case bytecode.OpTrue:
+			v.push(bytecode.BoolValue(true))
+		case bytecode.OpFalse:
+			v.push(bytecode.BoolValue(false))
+		case bytecode.OpPop:
+			v.pop()
+		case bytecode.OpDup:
+			v.push(v.peek())
+		case bytecode.OpLoadLocal:
+			v.push(fr.locals[ins.A])
+		case bytecode.OpStoreLocal:
+			fr.locals[ins.A] = v.pop()
+
+		case bytecode.OpNewObj:
+			cls := v.mod.Classes[ins.A]
+			obj := &bytecode.ObjectVal{
+				ClassName: cls.Name,
+				Fields:    make(map[string]bytecode.Value, len(cls.Fields)),
+			}
+			for i := ins.B - 1; i >= 0; i-- {
+				val := v.pop()
+				obj.Fields[cls.Fields[i]] = val
+			}
+			v.push(bytecode.Value{Kind: bytecode.ValObject, Obj: obj})
+
+		case bytecode.OpGetField:
+			name := fr.fn.Constants[ins.A].Str
+			obj := v.pop()
+			if obj.Kind != bytecode.ValObject || obj.Obj == nil {
+				return 1, fmt.Errorf("line %d: runtime error: cannot read field '%s' on %s", ins.Line, name, obj.String())
+			}
+			val, ok := obj.Obj.Fields[name]
+			if !ok {
+				val = bytecode.NullValue()
+			}
+			v.push(val)
+
+		case bytecode.OpSetField:
+			name := fr.fn.Constants[ins.A].Str
+			val := v.pop()
+			obj := v.pop()
+			if obj.Kind != bytecode.ValObject || obj.Obj == nil {
+				return 1, fmt.Errorf("line %d: runtime error: cannot set field '%s' on %s", ins.Line, name, obj.String())
+			}
+			obj.Obj.Fields[name] = val
+
+		case bytecode.OpNewList:
+			elems := make([]bytecode.Value, ins.A)
+			for i := ins.A - 1; i >= 0; i-- {
+				elems[i] = v.pop()
+			}
+			v.push(bytecode.Value{Kind: bytecode.ValList, List: elems})
+
+		case bytecode.OpNewMap:
+			m := make(map[string]bytecode.Value, ins.A)
+			for i := 0; i < ins.A; i++ {
+				val := v.pop()
+				key := v.pop()
+				m[key.String()] = val
+			}
+			v.push(bytecode.Value{Kind: bytecode.ValMap, Map: m})
+
+		case bytecode.OpGetIndex:
+			idx := v.pop()
+			obj := v.pop()
+			switch obj.Kind {
+			case bytecode.ValList:
+				i := int(idx.Int)
+				if i < 0 || i >= len(obj.List) {
+					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range (len=%d)", ins.Line, i, len(obj.List))
+				}
+				v.push(obj.List[i])
+			case bytecode.ValMap:
+				val, ok := obj.Map[idx.String()]
+				if !ok {
+					val = bytecode.NullValue()
+				}
+				v.push(val)
+			case bytecode.ValString:
+				rs := []rune(obj.Str)
+				i := int(idx.Int)
+				if i < 0 || i >= len(rs) {
+					return 1, fmt.Errorf("line %d: runtime error: string index %d out of range", ins.Line, i)
+				}
+				v.push(bytecode.CharValue(rs[i]))
+			default:
+				return 1, fmt.Errorf("line %d: runtime error: cannot index into %s", ins.Line, obj.String())
+			}
+
+		case bytecode.OpSetIndex:
+			val := v.pop()
+			idx := v.pop()
+			obj := v.pop()
+			switch obj.Kind {
+			case bytecode.ValList:
+				i := int(idx.Int)
+				if i < 0 || i >= len(obj.List) {
+					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range", ins.Line, i)
+				}
+				obj.List[i] = val
+			case bytecode.ValMap:
+				obj.Map[idx.String()] = val
+			}
+
+		case bytecode.OpAdd:
+			r, l := v.pop(), v.pop()
+			if l.Kind == bytecode.ValFloat || r.Kind == bytecode.ValFloat {
+				v.push(bytecode.FloatValue(asFloat(l) + asFloat(r)))
+			} else {
+				v.push(bytecode.IntValue(l.Int + r.Int))
+			}
+		case bytecode.OpSub:
+			r, l := v.pop(), v.pop()
+			if l.Kind == bytecode.ValFloat || r.Kind == bytecode.ValFloat {
+				v.push(bytecode.FloatValue(asFloat(l) - asFloat(r)))
+			} else {
+				v.push(bytecode.IntValue(l.Int - r.Int))
+			}
+		case bytecode.OpMul:
+			r, l := v.pop(), v.pop()
+			if l.Kind == bytecode.ValFloat || r.Kind == bytecode.ValFloat {
+				v.push(bytecode.FloatValue(asFloat(l) * asFloat(r)))
+			} else {
+				v.push(bytecode.IntValue(l.Int * r.Int))
+			}
+		case bytecode.OpDiv:
+			r, l := v.pop(), v.pop()
+			if l.Kind == bytecode.ValFloat || r.Kind == bytecode.ValFloat {
+				v.push(bytecode.FloatValue(asFloat(l) / asFloat(r)))
+			} else {
+				if r.Int == 0 {
+					return 1, fmt.Errorf("line %d: runtime error: division by zero", ins.Line)
+				}
+				v.push(bytecode.IntValue(l.Int / r.Int))
+			}
+		case bytecode.OpMod:
+			r, l := v.pop(), v.pop()
+			if r.Int == 0 {
+				return 1, fmt.Errorf("line %d: runtime error: modulo by zero", ins.Line)
+			}
+			v.push(bytecode.IntValue(l.Int % r.Int))
+		case bytecode.OpNeg:
+			val := v.pop()
+			if val.Kind == bytecode.ValFloat {
+				v.push(bytecode.FloatValue(-val.Float))
+			} else {
+				v.push(bytecode.IntValue(-val.Int))
+			}
+		case bytecode.OpNot:
+			val := v.pop()
+			v.push(bytecode.BoolValue(!val.Bool))
+		case bytecode.OpConcat:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.StringValue(l.String() + r.String()))
+
+		case bytecode.OpEq:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.BoolValue(valuesEqual(l, r)))
+		case bytecode.OpNeq:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.BoolValue(!valuesEqual(l, r)))
+		case bytecode.OpLt:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.BoolValue(asFloat(l) < asFloat(r)))
+		case bytecode.OpLte:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.BoolValue(asFloat(l) <= asFloat(r)))
+		case bytecode.OpGt:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.BoolValue(asFloat(l) > asFloat(r)))
+		case bytecode.OpGte:
+			r, l := v.pop(), v.pop()
+			v.push(bytecode.BoolValue(asFloat(l) >= asFloat(r)))
+
+		case bytecode.OpJump:
+			fr.pc = ins.A
+		case bytecode.OpJumpIfFalse:
+			cond := v.pop()
+			if !cond.Bool {
+				fr.pc = ins.A
+			}
+		case bytecode.OpJumpIfOk:
+			if v.peek().Kind != bytecode.ValError {
+				fr.pc = ins.A
+			} else {
+				errVal := v.pop()
+				v.push(errVal.UnwrapError())
+			}
+
+		case bytecode.OpCall:
+			fn := v.mod.Functions[ins.A]
+			locals := make([]bytecode.Value, fn.LocalCount)
+			for i := ins.B - 1; i >= 0; i-- {
+				locals[i] = v.pop()
+			}
+			v.frames = append(v.frames, frame{fn: fn, locals: locals})
+
+		case bytecode.OpCallMethod:
+			methodName := fr.fn.Constants[ins.A].Str
+			args := make([]bytecode.Value, ins.B)
+			for i := ins.B - 1; i >= 0; i-- {
+				args[i] = v.pop()
+			}
+			recv := args[0]
+			if recv.Kind != bytecode.ValObject || recv.Obj == nil {
+				return 1, fmt.Errorf("line %d: runtime error: cannot call method '%s' on %s", ins.Line, methodName, recv.String())
+			}
+			fnIdx, ok := v.resolveMethod(recv.Obj.ClassName, methodName)
+			if !ok {
+				return 1, fmt.Errorf("line %d: runtime error: class '%s' has no method '%s'", ins.Line, recv.Obj.ClassName, methodName)
+			}
+			fn := v.mod.Functions[fnIdx]
+			locals := make([]bytecode.Value, fn.LocalCount)
+			copy(locals, args)
+			v.frames = append(v.frames, frame{fn: fn, locals: locals})
+
+		case bytecode.OpCallNative:
+			name := fr.fn.Constants[ins.A].Str
+			args := make([]bytecode.Value, ins.B)
+			for i := ins.B - 1; i >= 0; i-- {
+				args[i] = v.pop()
+			}
+			res, err := v.callNative(name, args)
+			if err != nil {
+				return 1, fmt.Errorf("line %d: %w", ins.Line, err)
+			}
+			v.push(res)
+
+		case bytecode.OpReturn:
+			ret := v.pop()
+			v.frames = v.frames[:len(v.frames)-1]
+			v.push(ret)
+
+		case bytecode.OpFail:
+			errInner := v.pop()
+			errVal := bytecode.ErrorValue(errInner)
+			v.frames = v.frames[:len(v.frames)-1]
+			v.push(errVal)
+
+		case bytecode.OpPropagate:
+			if v.peek().Kind == bytecode.ValError {
+				errVal := v.pop()
+				v.frames = v.frames[:len(v.frames)-1]
+				v.push(errVal)
+			}
+
+		default:
+			return 1, fmt.Errorf("line %d: runtime error: unknown opcode %s", ins.Line, ins.Op)
+		}
+	}
+
+	if len(v.stack) > 0 {
+		ret := v.pop()
+		if ret.Kind == bytecode.ValInt {
+			return int(ret.Int), nil
+		}
+	}
+	return 0, nil
+}
+
+func (v *VM) resolveMethod(className, methodName string) (int, bool) {
+	cur := className
+	for cur != "" {
+		clsIdx, ok := v.mod.ClassIndex[cur]
+		if !ok {
+			return 0, false
+		}
+		cls := v.mod.Classes[clsIdx]
+		if fnIdx, ok := cls.Methods[methodName]; ok {
+			return fnIdx, true
+		}
+		cur = cls.BaseName
+	}
+	return 0, false
+}
+
+func (v *VM) callNative(name string, args []bytecode.Value) (bytecode.Value, error) {
+	switch name {
+	case "print":
+		if len(args) > 0 {
+			fmt.Fprint(v.Stdout, args[0].String())
+		}
+		return bytecode.NullValue(), nil
+	case "println":
+		if len(args) > 0 {
+			fmt.Fprintln(v.Stdout, args[0].String())
+		} else {
+			fmt.Fprintln(v.Stdout)
+		}
+		return bytecode.NullValue(), nil
+	case "eprint":
+		if len(args) > 0 {
+			fmt.Fprint(v.Stderr, args[0].String())
+		}
+		return bytecode.NullValue(), nil
+	case "eprintln":
+		if len(args) > 0 {
+			fmt.Fprintln(v.Stderr, args[0].String())
+		} else {
+			fmt.Fprintln(v.Stderr)
+		}
+		return bytecode.NullValue(), nil
+	case "toString":
+		if len(args) > 0 {
+			return bytecode.StringValue(args[0].String()), nil
+		}
+		return bytecode.StringValue(""), nil
+	case "len":
+		if len(args) == 0 {
+			return bytecode.IntValue(0), nil
+		}
+		switch args[0].Kind {
+		case bytecode.ValString:
+			return bytecode.IntValue(int64(len([]rune(args[0].Str)))), nil
+		case bytecode.ValList:
+			return bytecode.IntValue(int64(len(args[0].List))), nil
+		case bytecode.ValMap:
+			return bytecode.IntValue(int64(len(args[0].Map))), nil
+		default:
+			return bytecode.IntValue(0), fmt.Errorf("runtime error: len() not supported on %s", args[0].String())
+		}
+	default:
+		return bytecode.NullValue(), fmt.Errorf("runtime error: unknown native function '%s'", name)
+	}
+}
+
+func asFloat(v bytecode.Value) float64 {
+	if v.Kind == bytecode.ValFloat {
+		return v.Float
+	}
+	return float64(v.Int)
+}
+
+func valuesEqual(a, b bytecode.Value) bool {
+	if a.Kind != b.Kind {
+		return false
+	}
+	switch a.Kind {
+	case bytecode.ValNull:
+		return true
+	case bytecode.ValInt:
+		return a.Int == b.Int
+	case bytecode.ValFloat:
+		return a.Float == b.Float
+	case bytecode.ValBool:
+		return a.Bool == b.Bool
+	case bytecode.ValChar:
+		return a.Char == b.Char
+	case bytecode.ValString:
+		return a.Str == b.Str
+	case bytecode.ValEnum, bytecode.ValError:
+		return a.Enum.EnumName == b.Enum.EnumName && a.Enum.Ordinal == b.Enum.Ordinal
+	case bytecode.ValObject:
+		return a.Obj == b.Obj
+	default:
+		return false
+	}
+}

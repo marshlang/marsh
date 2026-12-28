@@ -1,0 +1,160 @@
+package vm
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/marshlang/marsh/internal/checker"
+	"github.com/marshlang/marsh/internal/compiler"
+	"github.com/marshlang/marsh/internal/lexer"
+	"github.com/marshlang/marsh/internal/parser"
+)
+
+func runSource(t *testing.T, src string) (int, string, string) {
+	t.Helper()
+	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	if len(lexErrs) != 0 {
+		t.Fatalf("lex errors: %v", lexErrs)
+	}
+	file, parseErrs := parser.New("test.mr", tokens).ParseFile()
+	if len(parseErrs) != 0 {
+		t.Fatalf("parse errors: %v", parseErrs)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	machine := New(mod)
+	machine.Stdout = &out
+	machine.Stderr = &errOut
+	code, err := machine.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	return code, out.String(), errOut.String()
+}
+
+func TestRunDesignCheckoutExample(t *testing.T) {
+	src := `
+import std.io;
+
+@error
+enum CheckoutError {
+    EmptyCart,
+    NotEnoughStock,
+}
+
+interface IReservable {
+    int!CheckoutError Reserve(int requested);
+}
+
+class Inventory(pub int Available) : IReservable {
+    pub int!CheckoutError Reserve(int requested) {
+        if requested == 0 {
+            fail CheckoutError.EmptyCart;
+        }
+        if requested > Available {
+            fail CheckoutError.NotEnoughStock;
+        }
+        Available -= requested;
+        return Available;
+    }
+}
+
+class CheckoutService(priv IReservable inventory) {
+    pub int!CheckoutError Run(int requested) {
+        var remaining = inventory.Reserve(requested)?;
+        println($"Order reserved. Left: {remaining}");
+        return remaining;
+    }
+}
+
+int main() {
+    var service = new CheckoutService(new Inventory(8));
+    var left = service.Run(3) or err {
+        if err == CheckoutError.EmptyCart {
+            eprintln("Add at least one item.");
+        } else {
+            eprintln("Not enough stock.");
+        }
+        return 1;
+    };
+
+    var safeLeft = service.Run(99) or 0;
+    println($"left={left} safe={safeLeft}");
+    return 0;
+}
+`
+	code, stdout, stderr := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "Order reserved. Left: 5") {
+		t.Errorf("expected reservation output, got: %q", stdout)
+	}
+	if !strings.Contains(stdout, "left=5 safe=0") {
+		t.Errorf("expected fallback output, got: %q", stdout)
+	}
+}
+
+func TestRunErrorHandlerBlock(t *testing.T) {
+	src := `
+@error enum Err { Boom }
+
+int!Err FailAlways() {
+    fail Err.Boom;
+}
+
+int main() {
+    var v = FailAlways() or err {
+        if err == Err.Boom {
+            eprintln("caught boom");
+        }
+        return 7;
+    };
+    return v;
+}
+`
+	code, _, stderr := runSource(t, src)
+	if code != 7 {
+		t.Fatalf("got exit code %d, want 7", code)
+	}
+	if !strings.Contains(stderr, "caught boom") {
+		t.Errorf("expected stderr message, got: %q", stderr)
+	}
+}
+
+func TestRunInheritanceAndVirtualOverride(t *testing.T) {
+	src := `
+class Animal(pub string Name) {
+    pub virtual string Speak() {
+        return "...";
+    }
+}
+
+class Dog(pub string Name) : Animal {
+    pub override string Speak() {
+        return $"{Name}: Woof!";
+    }
+}
+
+int main() {
+    Animal a = new Dog("Rex");
+    println(a.Speak());
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	if strings.TrimSpace(stdout) != "Rex: Woof!" {
+		t.Errorf("got stdout %q, want %q", stdout, "Rex: Woof!")
+	}
+}

@@ -1,0 +1,498 @@
+package compiler
+
+import (
+	"fmt"
+
+	"github.com/marshlang/marsh/internal/bytecode"
+	"github.com/marshlang/marsh/internal/ir"
+	"github.com/marshlang/marsh/internal/token"
+)
+
+type local struct {
+	name  string
+	depth int
+}
+
+type loopCtx struct {
+	breakPatches    []int
+	continueTarget  int
+	continuePatches []int
+}
+
+// Compiler lowers Typed IR into Marsh bytecode.
+type Compiler struct {
+	mod       *bytecode.Module
+	fn        *bytecode.FuncInfo
+	locals    []local
+	depth     int
+	inMethod  bool
+	loops     []loopCtx
+}
+
+// Compile lowers a typechecked IR program into an executable bytecode module.
+func Compile(prog *ir.Program) (*bytecode.Module, error) {
+	c := &Compiler{
+		mod: &bytecode.Module{
+			FuncIndex:  make(map[string]int),
+			ClassIndex: make(map[string]int),
+			MainIndex:  -1,
+		},
+	}
+
+	// Register class metadata and reserve method slots.
+	for _, cls := range prog.ClassOrder {
+		ci := &bytecode.ClassInfo{
+			Name:       cls.Name,
+			PrimaryCnt: cls.PrimaryCnt,
+			Methods:    make(map[string]int),
+		}
+		if cls.Base != nil {
+			ci.BaseName = cls.Base.Name
+		}
+		for _, f := range cls.Fields {
+			ci.Fields = append(ci.Fields, f.Name)
+		}
+		c.mod.ClassIndex[cls.Name] = len(c.mod.Classes)
+		c.mod.Classes = append(c.mod.Classes, ci)
+
+		for _, m := range cls.MethodList {
+			if m.IsAbstract {
+				continue
+			}
+			fullName := cls.Name + "." + m.Name
+			idx := len(c.mod.Functions)
+			fi := &bytecode.FuncInfo{
+				Name:  fullName,
+				Arity: len(m.Params) + 1, // +1 for implicit `this`
+			}
+			c.mod.Functions = append(c.mod.Functions, fi)
+			c.mod.FuncIndex[fullName] = idx
+			ci.Methods[m.Name] = idx
+		}
+	}
+
+	// Reserve top-level function slots.
+	for _, fn := range prog.FuncOrder {
+		idx := len(c.mod.Functions)
+		fi := &bytecode.FuncInfo{
+			Name:  fn.Name,
+			Arity: len(fn.Params),
+		}
+		c.mod.Functions = append(c.mod.Functions, fi)
+		c.mod.FuncIndex[fn.Name] = idx
+		if fn.Name == "main" {
+			c.mod.MainIndex = idx
+		}
+	}
+
+	// Compile class methods.
+	for _, cls := range prog.ClassOrder {
+		ci := c.mod.Classes[c.mod.ClassIndex[cls.Name]]
+		for _, m := range cls.MethodList {
+			if m.IsAbstract || m.Body == nil {
+				continue
+			}
+			fi := c.mod.Functions[ci.Methods[m.Name]]
+			c.compileMethod(fi, m)
+		}
+	}
+
+	// Compile top-level functions.
+	for _, fn := range prog.FuncOrder {
+		fi := c.mod.Functions[c.mod.FuncIndex[fn.Name]]
+		c.compileFunc(fi, fn)
+	}
+
+	if c.mod.MainIndex == -1 {
+		return nil, fmt.Errorf("compile error: missing 'main' function")
+	}
+
+	return c.mod, nil
+}
+
+func (c *Compiler) compileMethod(fi *bytecode.FuncInfo, m *ir.Method) {
+	c.fn = fi
+	c.locals = nil
+	c.depth = 0
+	c.inMethod = true
+	c.loops = nil
+
+	c.addLocal("this")
+	for _, p := range m.Params {
+		c.addLocal(p.Name)
+	}
+	c.compileBlock(m.Body)
+	fi.Emit(bytecode.OpNull, 0, 0, 0)
+	fi.Emit(bytecode.OpReturn, 0, 0, 0)
+	fi.LocalCount = len(c.locals)
+}
+
+func (c *Compiler) compileFunc(fi *bytecode.FuncInfo, fn *ir.Func) {
+	c.fn = fi
+	c.locals = nil
+	c.depth = 0
+	c.inMethod = false
+	c.loops = nil
+
+	for _, p := range fn.Params {
+		c.addLocal(p.Name)
+	}
+	c.compileBlock(fn.Body)
+	fi.Emit(bytecode.OpNull, 0, 0, 0)
+	fi.Emit(bytecode.OpReturn, 0, 0, 0)
+	fi.LocalCount = len(c.locals)
+}
+
+func (c *Compiler) addLocal(name string) int {
+	slot := len(c.locals)
+	c.locals = append(c.locals, local{name: name, depth: c.depth})
+	return slot
+}
+
+func (c *Compiler) resolveLocal(name string) (int, bool) {
+	for i := len(c.locals) - 1; i >= 0; i-- {
+		if c.locals[i].name == name {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (c *Compiler) beginScope() { c.depth++ }
+
+func (c *Compiler) endScope() {
+	c.depth--
+	// Keep slots allocated so LocalCount covers peak usage, just hide names from later scopes.
+	for i := len(c.locals) - 1; i >= 0 && c.locals[i].depth > c.depth; i-- {
+		c.locals[i].name = ""
+	}
+}
+
+func (c *Compiler) compileBlock(b *ir.Block) {
+	c.beginScope()
+	for _, st := range b.Stmts {
+		c.compileStmt(st)
+	}
+	c.endScope()
+}
+
+func (c *Compiler) compileStmt(s ir.Stmt) {
+	switch st := s.(type) {
+	case *ir.Block:
+		c.compileBlock(st)
+	case *ir.VarDecl:
+		if st.Init != nil {
+			c.compileExpr(st.Init)
+		} else {
+			c.fn.Emit(bytecode.OpNull, 0, 0, st.Span.Line)
+		}
+		slot := c.addLocal(st.Name)
+		c.fn.Emit(bytecode.OpStoreLocal, slot, 0, st.Span.Line)
+	case *ir.Assign:
+		c.compileAssign(st)
+	case *ir.ExprStmt:
+		c.compileExpr(st.Expr)
+		c.fn.Emit(bytecode.OpPop, 0, 0, st.Span.Line)
+	case *ir.If:
+		c.compileExpr(st.Cond)
+		jumpElse := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, st.Span.Line)
+		c.compileBlock(st.Then)
+		if st.Else != nil {
+			jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, st.Span.Line)
+			c.fn.Code[jumpElse].A = len(c.fn.Code)
+			c.compileStmt(st.Else)
+			c.fn.Code[jumpEnd].A = len(c.fn.Code)
+		} else {
+			c.fn.Code[jumpElse].A = len(c.fn.Code)
+		}
+	case *ir.While:
+		start := len(c.fn.Code)
+		c.loops = append(c.loops, loopCtx{continueTarget: start})
+		c.compileExpr(st.Cond)
+		jumpEnd := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, st.Span.Line)
+		c.compileBlock(st.Body)
+		c.fn.Emit(bytecode.OpJump, start, 0, st.Span.Line)
+		end := len(c.fn.Code)
+		c.fn.Code[jumpEnd].A = end
+		loop := c.loops[len(c.loops)-1]
+		c.loops = c.loops[:len(c.loops)-1]
+		for _, p := range loop.breakPatches {
+			c.fn.Code[p].A = end
+		}
+	case *ir.For:
+		c.beginScope()
+		if st.Init != nil {
+			c.compileStmt(st.Init)
+		}
+		condPos := len(c.fn.Code)
+		jumpEnd := -1
+		if st.Cond != nil {
+			c.compileExpr(st.Cond)
+			jumpEnd = c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, st.Span.Line)
+		}
+		c.loops = append(c.loops, loopCtx{continueTarget: -1})
+		c.compileBlock(st.Body)
+		postPos := len(c.fn.Code)
+		if st.Post != nil {
+			c.compileStmt(st.Post)
+		}
+		c.fn.Emit(bytecode.OpJump, condPos, 0, st.Span.Line)
+		end := len(c.fn.Code)
+		if jumpEnd != -1 {
+			c.fn.Code[jumpEnd].A = end
+		}
+		loop := c.loops[len(c.loops)-1]
+		c.loops = c.loops[:len(c.loops)-1]
+		for _, p := range loop.breakPatches {
+			c.fn.Code[p].A = end
+		}
+		for _, p := range loop.continuePatches {
+			c.fn.Code[p].A = postPos
+		}
+		c.endScope()
+	case *ir.Return:
+		if st.Value != nil {
+			c.compileExpr(st.Value)
+		} else {
+			c.fn.Emit(bytecode.OpNull, 0, 0, st.Span.Line)
+		}
+		c.fn.Emit(bytecode.OpReturn, 0, 0, st.Span.Line)
+	case *ir.Fail:
+		c.compileExpr(st.Value)
+		c.fn.Emit(bytecode.OpFail, 0, 0, st.Span.Line)
+	case *ir.Break:
+		if len(c.loops) > 0 {
+			patch := c.fn.Emit(bytecode.OpJump, 0, 0, st.Span.Line)
+			c.loops[len(c.loops)-1].breakPatches = append(c.loops[len(c.loops)-1].breakPatches, patch)
+		}
+	case *ir.Continue:
+		if len(c.loops) > 0 {
+			loop := &c.loops[len(c.loops)-1]
+			if loop.continueTarget >= 0 {
+				c.fn.Emit(bytecode.OpJump, loop.continueTarget, 0, st.Span.Line)
+			} else {
+				patch := c.fn.Emit(bytecode.OpJump, 0, 0, st.Span.Line)
+				loop.continuePatches = append(loop.continuePatches, patch)
+			}
+		}
+	}
+}
+
+func (c *Compiler) compileCompoundOp(op token.Type, line int) {
+	switch op {
+	case token.PLUS_EQ:
+		c.fn.Emit(bytecode.OpAdd, 0, 0, line)
+	case token.MINUS_EQ:
+		c.fn.Emit(bytecode.OpSub, 0, 0, line)
+	case token.STAR_EQ:
+		c.fn.Emit(bytecode.OpMul, 0, 0, line)
+	case token.SLASH_EQ:
+		c.fn.Emit(bytecode.OpDiv, 0, 0, line)
+	case token.PERCENT_EQ:
+		c.fn.Emit(bytecode.OpMod, 0, 0, line)
+	}
+}
+
+func (c *Compiler) compileAssign(st *ir.Assign) {
+	line := st.Span.Line
+	switch tgt := st.Target.(type) {
+	case *ir.VarRef:
+		slot, ok := c.resolveLocal(tgt.Name)
+		if !ok {
+			return
+		}
+		if st.Op == token.ASSIGN {
+			c.compileExpr(st.Value)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			c.compileExpr(st.Value)
+			c.compileCompoundOp(st.Op, line)
+		}
+		c.fn.Emit(bytecode.OpStoreLocal, slot, 0, line)
+	case *ir.FieldRef:
+		if tgt.Object != nil {
+			c.compileExpr(tgt.Object)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, 0, 0, line) // implicit `this`
+		}
+		nameIdx := c.fn.AddConst(bytecode.StringValue(tgt.Name))
+		if st.Op == token.ASSIGN {
+			c.compileExpr(st.Value)
+		} else {
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.fn.Emit(bytecode.OpGetField, nameIdx, 0, line)
+			c.compileExpr(st.Value)
+			c.compileCompoundOp(st.Op, line)
+		}
+		c.fn.Emit(bytecode.OpSetField, nameIdx, 0, line)
+	case *ir.Index:
+		c.compileExpr(tgt.Object)
+		c.compileExpr(tgt.Index)
+		c.compileExpr(st.Value)
+		c.fn.Emit(bytecode.OpSetIndex, 0, 0, line)
+	}
+}
+
+func (c *Compiler) compileExpr(e ir.Expr) {
+	line := e.GetSpan().Line
+	switch ex := e.(type) {
+	case *ir.IntLit:
+		idx := c.fn.AddConst(bytecode.IntValue(ex.Value))
+		c.fn.Emit(bytecode.OpConst, idx, 0, line)
+	case *ir.FloatLit:
+		idx := c.fn.AddConst(bytecode.FloatValue(ex.Value))
+		c.fn.Emit(bytecode.OpConst, idx, 0, line)
+	case *ir.StringLit:
+		idx := c.fn.AddConst(bytecode.StringValue(ex.Value))
+		c.fn.Emit(bytecode.OpConst, idx, 0, line)
+	case *ir.CharLit:
+		idx := c.fn.AddConst(bytecode.CharValue(ex.Value))
+		c.fn.Emit(bytecode.OpConst, idx, 0, line)
+	case *ir.BoolLit:
+		if ex.Value {
+			c.fn.Emit(bytecode.OpTrue, 0, 0, line)
+		} else {
+			c.fn.Emit(bytecode.OpFalse, 0, 0, line)
+		}
+	case *ir.NullLit:
+		c.fn.Emit(bytecode.OpNull, 0, 0, line)
+	case *ir.ThisExpr:
+		c.fn.Emit(bytecode.OpLoadLocal, 0, 0, line)
+	case *ir.VarRef:
+		slot, _ := c.resolveLocal(ex.Name)
+		c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+	case *ir.FieldRef:
+		if ex.Object != nil {
+			c.compileExpr(ex.Object)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, 0, 0, line) // implicit `this`
+		}
+		nameIdx := c.fn.AddConst(bytecode.StringValue(ex.Name))
+		c.fn.Emit(bytecode.OpGetField, nameIdx, 0, line)
+	case *ir.EnumVariant:
+		idx := c.fn.AddConst(bytecode.EnumValue(ex.EnumName, ex.Variant, ex.Ordinal))
+		c.fn.Emit(bytecode.OpConst, idx, 0, line)
+	case *ir.InterpString:
+		if len(ex.Parts) == 0 {
+			idx := c.fn.AddConst(bytecode.StringValue(""))
+			c.fn.Emit(bytecode.OpConst, idx, 0, line)
+			return
+		}
+		for i, part := range ex.Parts {
+			if part.IsExpr {
+				c.compileExpr(part.Expr)
+			} else {
+				idx := c.fn.AddConst(bytecode.StringValue(part.Text))
+				c.fn.Emit(bytecode.OpConst, idx, 0, line)
+			}
+			if i > 0 {
+				c.fn.Emit(bytecode.OpConcat, 0, 0, line)
+			}
+		}
+	case *ir.ListLit:
+		for _, el := range ex.Elements {
+			c.compileExpr(el)
+		}
+		c.fn.Emit(bytecode.OpNewList, len(ex.Elements), 0, line)
+	case *ir.MapLit:
+		for _, ent := range ex.Entries {
+			c.compileExpr(ent.Key)
+			c.compileExpr(ent.Value)
+		}
+		c.fn.Emit(bytecode.OpNewMap, len(ex.Entries), 0, line)
+	case *ir.Unary:
+		c.compileExpr(ex.Expr)
+		switch ex.Op {
+		case token.MINUS:
+			c.fn.Emit(bytecode.OpNeg, 0, 0, line)
+		case token.BANG:
+			c.fn.Emit(bytecode.OpNot, 0, 0, line)
+		}
+	case *ir.Binary:
+		c.compileExpr(ex.Left)
+		c.compileExpr(ex.Right)
+		switch ex.Op {
+		case token.PLUS:
+			if ex.ExprType().Kind == ir.TypeString {
+				c.fn.Emit(bytecode.OpConcat, 0, 0, line)
+			} else {
+				c.fn.Emit(bytecode.OpAdd, 0, 0, line)
+			}
+		case token.MINUS:
+			c.fn.Emit(bytecode.OpSub, 0, 0, line)
+		case token.STAR:
+			c.fn.Emit(bytecode.OpMul, 0, 0, line)
+		case token.SLASH:
+			c.fn.Emit(bytecode.OpDiv, 0, 0, line)
+		case token.PERCENT:
+			c.fn.Emit(bytecode.OpMod, 0, 0, line)
+		case token.EQ:
+			c.fn.Emit(bytecode.OpEq, 0, 0, line)
+		case token.NEQ:
+			c.fn.Emit(bytecode.OpNeq, 0, 0, line)
+		case token.LT:
+			c.fn.Emit(bytecode.OpLt, 0, 0, line)
+		case token.LTE:
+			c.fn.Emit(bytecode.OpLte, 0, 0, line)
+		case token.GT:
+			c.fn.Emit(bytecode.OpGt, 0, 0, line)
+		case token.GTE:
+			c.fn.Emit(bytecode.OpGte, 0, 0, line)
+		case token.AND:
+			c.fn.Emit(bytecode.OpMul, 0, 0, line) // placeholder replaced if short-circuit needed
+		case token.OR_OP:
+			c.fn.Emit(bytecode.OpAdd, 0, 0, line)
+		}
+	case *ir.Call:
+		if ex.IsNative {
+			for _, a := range ex.Args {
+				c.compileExpr(a)
+			}
+			nameIdx := c.fn.AddConst(bytecode.StringValue(ex.FuncName))
+			c.fn.Emit(bytecode.OpCallNative, nameIdx, len(ex.Args), line)
+			return
+		}
+		if ex.Receiver != nil {
+			c.compileExpr(ex.Receiver)
+			for _, a := range ex.Args {
+				c.compileExpr(a)
+			}
+			nameIdx := c.fn.AddConst(bytecode.StringValue(ex.Method))
+			c.fn.Emit(bytecode.OpCallMethod, nameIdx, len(ex.Args)+1, line)
+			return
+		}
+		for _, a := range ex.Args {
+			c.compileExpr(a)
+		}
+		fnIdx := c.mod.FuncIndex[ex.FuncName]
+		c.fn.Emit(bytecode.OpCall, fnIdx, len(ex.Args), line)
+	case *ir.New:
+		for _, a := range ex.Args {
+			c.compileExpr(a)
+		}
+		clsIdx := c.mod.ClassIndex[ex.ClassName]
+		c.fn.Emit(bytecode.OpNewObj, clsIdx, len(ex.Args), line)
+	case *ir.Index:
+		c.compileExpr(ex.Object)
+		c.compileExpr(ex.Index)
+		c.fn.Emit(bytecode.OpGetIndex, 0, 0, line)
+	case *ir.Propagate:
+		c.compileExpr(ex.Expr)
+		c.fn.Emit(bytecode.OpPropagate, 0, 0, line)
+	case *ir.Or:
+		c.compileExpr(ex.Expr)
+		jumpOk := c.fn.Emit(bytecode.OpJumpIfOk, 0, 0, line)
+		if ex.Fallback != nil {
+			c.fn.Emit(bytecode.OpPop, 0, 0, line) // discard error
+			c.compileExpr(ex.Fallback)
+		} else if ex.Handler != nil {
+			c.beginScope()
+			errSlot := c.addLocal(ex.ErrName)
+			c.fn.Emit(bytecode.OpStoreLocal, errSlot, 0, line)
+			c.compileBlock(ex.Handler)
+			c.fn.Emit(bytecode.OpNull, 0, 0, line) // value if handler falls through
+			c.endScope()
+		}
+		c.fn.Code[jumpOk].A = len(c.fn.Code)
+	}
+}
