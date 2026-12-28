@@ -8,8 +8,7 @@ import (
 	"github.com/marshlang/marsh/internal/checker"
 	"github.com/marshlang/marsh/internal/compiler"
 	"github.com/marshlang/marsh/internal/ir"
-	"github.com/marshlang/marsh/internal/lexer"
-	"github.com/marshlang/marsh/internal/parser"
+	"github.com/marshlang/marsh/internal/loader"
 	"github.com/marshlang/marsh/internal/vm"
 )
 
@@ -80,25 +79,9 @@ func run(args []string, stdout, stderr *os.File) int {
 }
 
 func frontend(path string, stderr *os.File) (*ir.Program, bool) {
-	data, err := os.ReadFile(path)
+	file, err := loader.Load(path)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: cannot read '%s': %v\n", path, err)
-		return nil, false
-	}
-
-	tokens, lexErrs := lexer.New(path, string(data)).Tokenize()
-	if len(lexErrs) > 0 {
-		for _, e := range lexErrs {
-			fmt.Fprintln(stderr, e)
-		}
-		return nil, false
-	}
-
-	file, parseErrs := parser.New(path, tokens).ParseFile()
-	if len(parseErrs) > 0 {
-		for _, e := range parseErrs {
-			fmt.Fprintln(stderr, e)
-		}
+		fmt.Fprintln(stderr, err)
 		return nil, false
 	}
 
