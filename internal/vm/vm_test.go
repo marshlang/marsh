@@ -773,3 +773,31 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunBaseConstructorAndAbstract(t *testing.T) {
+	src := `
+abstract class Animal(pub string Name) {
+    pub abstract string Speak();
+}
+
+class Dog(string dogName, pub string Breed) : Animal(dogName) {
+    pub override string Speak() {
+        return $"{Name} ({Breed}): Woof!";
+    }
+}
+
+int main() {
+    Animal a = new Dog("Rex", "Husky");
+    println(a.Speak());
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "Rex (Husky): Woof!\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

@@ -212,3 +212,21 @@ int main() {
 		t.Fatal("expected error when writing to property with 'priv set' from outside class")
 	}
 }
+
+func TestCheckAbstractMethodMustBeImplemented(t *testing.T) {
+	src := `
+abstract class Shape {
+    pub abstract int Area();
+}
+
+class Broken : Shape {}
+
+int main() {
+    return 0;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) == 0 {
+		t.Fatal("expected error when non-abstract subclass does not implement abstract method")
+	}
+}

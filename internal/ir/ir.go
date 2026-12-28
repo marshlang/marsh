@@ -221,6 +221,7 @@ type Class struct {
 	Visibility int
 	IsAbstract bool
 	Base       *Class
+	BaseArgs   []Expr
 	Interfaces []*Interface
 	Fields     []*Field
 	FieldMap   map[string]*Field

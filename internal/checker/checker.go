@@ -622,6 +622,26 @@ func (c *Checker) validateClassHierarchy(d *ast.ClassDecl) {
 		}
 	}
 
+	// Check abstract method rules.
+	for _, m := range cls.MethodList {
+		if m.IsAbstract && !cls.IsAbstract {
+			c.addError(d.Span, "non-abstract class '%s' cannot contain abstract method '%s'", cls.Name, m.Name)
+		}
+	}
+	if !cls.IsAbstract {
+		for cur := cls.Base; cur != nil; cur = cur.Base {
+			for _, m := range cur.MethodList {
+				if !m.IsAbstract {
+					continue
+				}
+				impl := c.lookupMethodInHierarchy(cls, m.Name)
+				if impl == nil || impl.IsAbstract {
+					c.addError(d.Span, "class '%s' must implement abstract method '%s.%s'", cls.Name, cur.Name, m.Name)
+				}
+			}
+		}
+	}
+
 	// Check interface conformance.
 	for _, iface := range cls.Interfaces {
 		for mName, sig := range iface.Methods {
@@ -659,6 +679,30 @@ func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 	cls := c.prog.Classes[d.Name]
 	c.curModule = d.Span.File
 	c.curClass = cls
+
+	// Check base constructor arguments: `class Dog(string n) : Animal(n)`.
+	if len(d.BaseArgs) > 0 {
+		if cls.Base == nil {
+			c.addError(d.Span, "class '%s' specifies base constructor arguments without a base class", cls.Name)
+		} else {
+			baseSc := newScope(nil)
+			for i := 0; i < cls.PrimaryCnt; i++ {
+				baseSc.define(cls.Fields[i].Name, cls.Fields[i].Type)
+			}
+			if len(d.BaseArgs) != cls.Base.PrimaryCnt {
+				c.addError(d.Span, "base class '%s' constructor expects %d args, got %d", cls.Base.Name, cls.Base.PrimaryCnt, len(d.BaseArgs))
+			} else {
+				cls.BaseArgs = make([]ir.Expr, len(d.BaseArgs))
+				for i, a := range d.BaseArgs {
+					irArg := c.checkExpr(a, baseSc)
+					if !c.isAssignableExpr(cls.Base.Fields[i].Type, irArg) {
+						c.addError(a.GetSpan(), "base constructor arg %d for '%s': expected '%s', got '%s'", i+1, cls.Base.Name, cls.Base.Fields[i].Type, irArg.ExprType())
+					}
+					cls.BaseArgs[i] = irArg
+				}
+			}
+		}
+	}
 
 	// Check explicit field initializers.
 	for _, fd := range d.Fields {

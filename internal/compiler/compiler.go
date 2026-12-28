@@ -577,6 +577,7 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		}
 		clsIdx := c.mod.ClassIndex[ex.ClassName]
 		c.fn.Emit(bytecode.OpNewObj, clsIdx, len(ex.Args), line)
+		c.emitBaseConstructorArgs(ex.ClassName, line)
 		c.emitFieldInitializers(ex.ClassName, line)
 	case *ir.Index:
 		c.compileExpr(ex.Object)
@@ -777,6 +778,37 @@ func (c *Compiler) compileIncDec(ex *ir.IncDec) {
 			c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
 		}
 	}
+}
+
+func (c *Compiler) emitBaseConstructorArgs(className string, line int) {
+	cls := c.prog.Classes[className]
+	if cls == nil || cls.Base == nil || len(cls.BaseArgs) == 0 {
+		return
+	}
+	objSlot := c.addLocal("")
+	c.fn.Emit(bytecode.OpStoreLocal, objSlot, 0, line)
+
+	// Compile base constructor args reading the subclass's primary fields from objSlot.
+	savedLocals := c.locals
+	for i := 0; i < cls.PrimaryCnt; i++ {
+		fName := cls.Fields[i].Name
+		tmp := c.addLocal(fName)
+		nameIdx := c.fn.AddConst(bytecode.StringValue(fName))
+		c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+		c.fn.Emit(bytecode.OpGetField, nameIdx, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, tmp, 0, line)
+	}
+	for i, arg := range cls.BaseArgs {
+		nameIdx := c.fn.AddConst(bytecode.StringValue(cls.Base.Fields[i].Name))
+		c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+		c.compileExpr(arg)
+		c.fn.Emit(bytecode.OpSetField, nameIdx, 0, line)
+	}
+	// Restore local names so the temp primary-param aliases don't shadow caller variables.
+	for i := len(savedLocals); i < len(c.locals); i++ {
+		c.locals[i].name = ""
+	}
+	c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
 }
 
 func (c *Compiler) emitFieldInitializers(className string, line int) {

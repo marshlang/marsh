@@ -140,6 +140,7 @@ type ClassDecl struct {
 	TypeParams    []string
 	PrimaryParams []Param
 	Bases         []*TypeRef
+	BaseArgs      []Expr
 	Fields        []*FieldDecl
 	Properties    []*PropertyDecl
 	Methods       []*MethodDecl

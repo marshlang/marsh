@@ -321,6 +321,7 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 		primaryParams = p.parseParamList(true)
 	}
 	var bases []*ast.TypeRef
+	var baseArgs []ast.Expr
 	if p.match(token.COLON) {
 		for {
 			b := p.parseTypeRef()
@@ -328,6 +329,9 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 				break
 			}
 			bases = append(bases, b)
+			if p.match(token.LPAREN) {
+				baseArgs = p.parseArgList()
+			}
 			if !p.match(token.COMMA) {
 				break
 			}
@@ -345,6 +349,7 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 		TypeParams:    typeParams,
 		PrimaryParams: primaryParams,
 		Bases:         bases,
+		BaseArgs:      baseArgs,
 	}
 
 	for !p.atEnd() && p.peek().Type != token.RBRACE {
