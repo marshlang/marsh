@@ -344,3 +344,36 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunOrErrStatementFallThrough(t *testing.T) {
+	src := `
+@error enum Err { Bad }
+
+void!Err FailVoid() {
+    fail Err.Bad;
+}
+
+int!Err FailInt() {
+    fail Err.Bad;
+}
+
+int main() {
+    FailVoid() or err {
+        println($"void caught: {err}");
+    };
+    FailInt() or err {
+        println($"int caught: {err}");
+    };
+    println("continued");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "void caught: Err.Bad\nint caught: Err.Bad\ncontinued\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

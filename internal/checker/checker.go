@@ -547,6 +547,9 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		}
 		return &ir.Assign{Span: st.Span, Target: target, Op: st.Op, Value: val}
 	case *ast.ExprStmt:
+		if orEx, ok := st.Expr.(*ast.OrExpr); ok && orEx.Handler != nil {
+			return &ir.ExprStmt{Span: st.Span, Expr: c.checkOrExpr(orEx, sc, true)}
+		}
 		return &ir.ExprStmt{Span: st.Span, Expr: c.checkExpr(st.Expr, sc)}
 	case *ast.IfStmt:
 		cond := c.checkExpr(st.Cond, sc)
@@ -894,29 +897,7 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		r.Type = inner.ExprType().Val
 		return r
 	case *ast.OrExpr:
-		inner := c.checkExpr(ex.Expr, sc)
-		r := &ir.Or{Expr: inner, ErrName: ex.ErrName}
-		r.Span = ex.Span
-		if inner.ExprType().Kind != ir.TypeErrorUnion {
-			if inner.ExprType().Kind != ir.TypeInvalid {
-				c.addError(ex.Span, "'or' requires error union type T!E, got '%s'", inner.ExprType())
-			}
-			r.Type = ir.Invalid
-			return r
-		}
-		r.Type = inner.ExprType().Val
-		if ex.Fallback != nil {
-			fb := c.checkExpr(ex.Fallback, sc)
-			if !c.isAssignable(r.Type, fb.ExprType()) {
-				c.addError(ex.Fallback.GetSpan(), "'or' fallback has type '%s', expected '%s'", fb.ExprType(), r.Type)
-			}
-			r.Fallback = fb
-		} else if ex.Handler != nil {
-			hScope := newScope(sc)
-			hScope.define(ex.ErrName, inner.ExprType().Err)
-			r.Handler = c.checkBlock(ex.Handler, hScope)
-		}
-		return r
+		return c.checkOrExpr(ex, sc, false)
 	default:
 		r := &ir.NullLit{}
 		r.Type = ir.Invalid
@@ -1149,6 +1130,63 @@ func (c *Checker) lookupFieldInHierarchy(cls *ir.Class, name string) *ir.Field {
 		}
 	}
 	return nil
+}
+
+func (c *Checker) checkOrExpr(ex *ast.OrExpr, sc *scope, discard bool) ir.Expr {
+	inner := c.checkExpr(ex.Expr, sc)
+	r := &ir.Or{Expr: inner, ErrName: ex.ErrName}
+	r.Span = ex.Span
+	if inner.ExprType().Kind != ir.TypeErrorUnion {
+		if inner.ExprType().Kind != ir.TypeInvalid {
+			c.addError(ex.Span, "'or' requires error union type T!E, got '%s'", inner.ExprType())
+		}
+		r.Type = ir.Invalid
+		return r
+	}
+	r.Type = inner.ExprType().Val
+	if ex.Fallback != nil {
+		fb := c.checkExpr(ex.Fallback, sc)
+		if !c.isAssignable(r.Type, fb.ExprType()) {
+			c.addError(ex.Fallback.GetSpan(), "'or' fallback has type '%s', expected '%s'", fb.ExprType(), r.Type)
+		}
+		r.Fallback = fb
+	} else if ex.Handler != nil {
+		hScope := newScope(sc)
+		hScope.define(ex.ErrName, inner.ExprType().Err)
+		r.Handler = c.checkBlock(ex.Handler, hScope)
+		if !discard && r.Type.Kind != ir.TypeVoid && r.Type.Kind != ir.TypeInvalid && !blockAlwaysTerminates(r.Handler) {
+			c.addError(ex.Span, "'or %s' handler for non-void type '%s' must return or fail on all paths", ex.ErrName, r.Type)
+		}
+	}
+	return r
+}
+
+func blockAlwaysTerminates(b *ir.Block) bool {
+	if b == nil {
+		return false
+	}
+	for _, st := range b.Stmts {
+		if stmtAlwaysTerminates(st) {
+			return true
+		}
+	}
+	return false
+}
+
+func stmtAlwaysTerminates(s ir.Stmt) bool {
+	switch st := s.(type) {
+	case *ir.Return, *ir.Fail:
+		return true
+	case *ir.Block:
+		return blockAlwaysTerminates(st)
+	case *ir.If:
+		if st.Else == nil {
+			return false
+		}
+		return blockAlwaysTerminates(st.Then) && stmtAlwaysTerminates(st.Else)
+	default:
+		return false
+	}
 }
 
 func (c *Checker) lookupMethodInHierarchy(cls *ir.Class, name string) *ir.Method {

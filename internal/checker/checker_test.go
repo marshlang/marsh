@@ -112,3 +112,45 @@ int!ErrB DoB() {
 		t.Fatal("expected error type mismatch on '?'")
 	}
 }
+
+func TestCheckOrErrMustTerminateForValue(t *testing.T) {
+	src := `
+@error enum Err { Bad }
+
+int!Err Make() {
+    fail Err.Bad;
+}
+
+int main() {
+    var x = Make() or err {
+        println(err);
+    };
+    return x;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) == 0 {
+		t.Fatal("expected error when non-void 'or err' handler does not return or fail")
+	}
+}
+
+func TestCheckOrErrStatementMayFallThrough(t *testing.T) {
+	src := `
+@error enum Err { Bad }
+
+void!Err Do() {
+    fail Err.Bad;
+}
+
+int main() {
+    Do() or err {
+        println(err);
+    };
+    return 0;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) != 0 {
+		t.Fatalf("expected no errors for statement-level 'or err', got: %v", errs)
+	}
+}
