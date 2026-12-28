@@ -1,0 +1,1006 @@
+package parser
+
+import (
+	"fmt"
+	"strconv"
+	"unicode/utf8"
+
+	"github.com/marshlang/marsh/internal/ast"
+	"github.com/marshlang/marsh/internal/token"
+)
+
+// Error describes a syntax error with its source location.
+type Error struct {
+	Span    token.Span
+	Message string
+}
+
+func (e Error) Error() string {
+	return fmt.Sprintf("%s: parse error: %s", e.Span, e.Message)
+}
+
+// Parser performs recursive-descent parsing of Marsh token streams.
+type Parser struct {
+	file   string
+	tokens []token.Token
+	pos    int
+	errors []Error
+}
+
+// New creates a new Parser for the given tokens.
+func New(file string, tokens []token.Token) *Parser {
+	return &Parser{
+		file:   file,
+		tokens: tokens,
+	}
+}
+
+// ParseFile parses a complete Marsh source file.
+func (p *Parser) ParseFile() (*ast.File, []Error) {
+	file := &ast.File{Path: p.file}
+	for p.peek().Type == token.IMPORT {
+		if imp := p.parseImport(); imp != nil {
+			file.Imports = append(file.Imports, imp)
+		}
+	}
+	for !p.atEnd() {
+		decl := p.parseDecl()
+		if decl != nil {
+			file.Decls = append(file.Decls, decl)
+		} else {
+			p.synchronize()
+		}
+	}
+	return file, p.errors
+}
+
+func (p *Parser) peek() token.Token {
+	if p.pos >= len(p.tokens) {
+		return token.Token{Type: token.EOF}
+	}
+	return p.tokens[p.pos]
+}
+
+func (p *Parser) peekAt(offset int) token.Token {
+	idx := p.pos + offset
+	if idx >= len(p.tokens) {
+		return token.Token{Type: token.EOF}
+	}
+	return p.tokens[idx]
+}
+
+func (p *Parser) atEnd() bool {
+	return p.peek().Type == token.EOF
+}
+
+func (p *Parser) advance() token.Token {
+	tok := p.peek()
+	if !p.atEnd() {
+		p.pos++
+	}
+	return tok
+}
+
+func (p *Parser) match(types ...token.Type) bool {
+	cur := p.peek().Type
+	for _, t := range types {
+		if cur == t {
+			p.advance()
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Parser) expect(t token.Type, msg string) (token.Token, bool) {
+	tok := p.peek()
+	if tok.Type == t {
+		p.advance()
+		return tok, true
+	}
+	p.addError(tok.Span, "%s (got %s)", msg, tok.Type)
+	return tok, false
+}
+
+func (p *Parser) addError(span token.Span, format string, args ...any) {
+	p.errors = append(p.errors, Error{
+		Span:    span,
+		Message: fmt.Sprintf(format, args...),
+	})
+}
+
+func (p *Parser) synchronize() {
+	for !p.atEnd() {
+		switch p.peek().Type {
+		case token.SEMICOLON:
+			p.advance()
+			return
+		case token.CLASS, token.INTERFACE, token.ENUM, token.PUB, token.PRIV, token.PROT, token.AT:
+			return
+		}
+		p.advance()
+	}
+}
+
+func (p *Parser) parseImport() *ast.ImportDecl {
+	start := p.advance().Span // import
+	nameTok, ok := p.expect(token.IDENT, "expected module name after 'import'")
+	if !ok {
+		return nil
+	}
+	path := []string{nameTok.Literal}
+	for p.match(token.DOT) {
+		part, ok := p.expect(token.IDENT, "expected identifier after '.' in import path")
+		if !ok {
+			return nil
+		}
+		path = append(path, part.Literal)
+	}
+	alias := ""
+	if p.match(token.AS) {
+		aliasTok, ok := p.expect(token.IDENT, "expected alias name after 'as'")
+		if !ok {
+			return nil
+		}
+		alias = aliasTok.Literal
+	}
+	p.expect(token.SEMICOLON, "expected ';' after import declaration")
+	return &ast.ImportDecl{Span: start, Path: path, Alias: alias}
+}
+
+func (p *Parser) parseVisibility() (ast.Visibility, bool) {
+	switch p.peek().Type {
+	case token.PUB:
+		p.advance()
+		return ast.VisPublic, true
+	case token.PROT:
+		p.advance()
+		return ast.VisProtected, true
+	case token.PRIV:
+		p.advance()
+		return ast.VisPrivate, true
+	default:
+		return ast.VisPrivate, false
+	}
+}
+
+func (p *Parser) parseDecl() ast.Decl {
+	startSpan := p.peek().Span
+	isError := false
+	if p.match(token.AT) {
+		attr, ok := p.expect(token.IDENT, "expected attribute name after '@'")
+		if !ok {
+			return nil
+		}
+		if attr.Literal != "error" {
+			p.addError(attr.Span, "unknown attribute '@%s'", attr.Literal)
+			return nil
+		}
+		isError = true
+	}
+
+	vis, _ := p.parseVisibility()
+
+	if isError {
+		if p.peek().Type != token.ENUM {
+			p.addError(p.peek().Span, "'@error' can only be applied to an enum declaration")
+			return nil
+		}
+		return p.parseEnumDecl(startSpan, vis, true)
+	}
+
+	switch p.peek().Type {
+	case token.ENUM:
+		return p.parseEnumDecl(startSpan, vis, false)
+	case token.INTERFACE:
+		return p.parseInterfaceDecl(startSpan, vis)
+	case token.ABSTRACT:
+		p.advance()
+		return p.parseClassDecl(startSpan, vis, true)
+	case token.CLASS:
+		return p.parseClassDecl(startSpan, vis, false)
+	default:
+		return p.parseFuncDecl(startSpan, vis)
+	}
+}
+
+func (p *Parser) parseEnumDecl(start token.Span, vis ast.Visibility, isError bool) *ast.EnumDecl {
+	p.advance() // enum
+	nameTok, ok := p.expect(token.IDENT, "expected enum name")
+	if !ok {
+		return nil
+	}
+	if _, ok := p.expect(token.LBRACE, "expected '{' after enum name"); !ok {
+		return nil
+	}
+	var variants []string
+	for !p.atEnd() && p.peek().Type != token.RBRACE {
+		vTok, ok := p.expect(token.IDENT, "expected enum variant name")
+		if !ok {
+			break
+		}
+		variants = append(variants, vTok.Literal)
+		if !p.match(token.COMMA) {
+			break
+		}
+	}
+	p.expect(token.RBRACE, "expected '}' to close enum declaration")
+	return &ast.EnumDecl{
+		Span:       start,
+		IsError:    isError,
+		Visibility: vis,
+		Name:       nameTok.Literal,
+		Variants:   variants,
+	}
+}
+
+func (p *Parser) parseTypeParams() []string {
+	if !p.match(token.LT) {
+		return nil
+	}
+	var params []string
+	for {
+		tok, ok := p.expect(token.IDENT, "expected type parameter name")
+		if !ok {
+			break
+		}
+		params = append(params, tok.Literal)
+		if !p.match(token.COMMA) {
+			break
+		}
+	}
+	p.expect(token.GT, "expected '>' after type parameters")
+	return params
+}
+
+func (p *Parser) parseInterfaceDecl(start token.Span, vis ast.Visibility) *ast.InterfaceDecl {
+	p.advance() // interface
+	nameTok, ok := p.expect(token.IDENT, "expected interface name")
+	if !ok {
+		return nil
+	}
+	typeParams := p.parseTypeParams()
+	var bases []*ast.TypeRef
+	if p.match(token.COLON) {
+		for {
+			b := p.parseTypeRef()
+			if b == nil {
+				break
+			}
+			bases = append(bases, b)
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+	}
+	if _, ok := p.expect(token.LBRACE, "expected '{' to open interface body"); !ok {
+		return nil
+	}
+	var methods []*ast.InterfaceMethod
+	for !p.atEnd() && p.peek().Type != token.RBRACE {
+		mSpan := p.peek().Span
+		retType := p.parseTypeRef()
+		if retType == nil {
+			break
+		}
+		mName, ok := p.expect(token.IDENT, "expected method name in interface")
+		if !ok {
+			break
+		}
+		params := p.parseParamList(false)
+		p.expect(token.SEMICOLON, "expected ';' after interface method signature")
+		methods = append(methods, &ast.InterfaceMethod{
+			Span:       mSpan,
+			ReturnType: retType,
+			Name:       mName.Literal,
+			Params:     params,
+		})
+	}
+	p.expect(token.RBRACE, "expected '}' to close interface body")
+	return &ast.InterfaceDecl{
+		Span:       start,
+		Visibility: vis,
+		Name:       nameTok.Literal,
+		TypeParams: typeParams,
+		Bases:      bases,
+		Methods:    methods,
+	}
+}
+
+func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract bool) *ast.ClassDecl {
+	if _, ok := p.expect(token.CLASS, "expected 'class'"); !ok {
+		return nil
+	}
+	nameTok, ok := p.expect(token.IDENT, "expected class name")
+	if !ok {
+		return nil
+	}
+	typeParams := p.parseTypeParams()
+	var primaryParams []ast.Param
+	if p.peek().Type == token.LPAREN {
+		primaryParams = p.parseParamList(true)
+	}
+	var bases []*ast.TypeRef
+	if p.match(token.COLON) {
+		for {
+			b := p.parseTypeRef()
+			if b == nil {
+				break
+			}
+			bases = append(bases, b)
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+	}
+	if _, ok := p.expect(token.LBRACE, "expected '{' to open class body"); !ok {
+		return nil
+	}
+
+	cls := &ast.ClassDecl{
+		Span:          start,
+		Visibility:    vis,
+		IsAbstract:    isAbstract,
+		Name:          nameTok.Literal,
+		TypeParams:    typeParams,
+		PrimaryParams: primaryParams,
+		Bases:         bases,
+	}
+
+	for !p.atEnd() && p.peek().Type != token.RBRACE {
+		mSpan := p.peek().Span
+		mVis, _ := p.parseVisibility()
+		mAbstract := p.match(token.ABSTRACT)
+		mVirtual := p.match(token.VIRTUAL)
+		mOverride := p.match(token.OVERRIDE)
+
+		memberType := p.parseTypeRef()
+		if memberType == nil {
+			p.synchronize()
+			continue
+		}
+		memberName, ok := p.expect(token.IDENT, "expected member name")
+		if !ok {
+			p.synchronize()
+			continue
+		}
+
+		// Method if followed by `<` or `(`.
+		if p.peek().Type == token.LT || p.peek().Type == token.LPAREN {
+			mTypeParams := p.parseTypeParams()
+			params := p.parseParamList(false)
+			var body *ast.BlockStmt
+			if mAbstract {
+				p.expect(token.SEMICOLON, "expected ';' after abstract method declaration")
+			} else {
+				body = p.parseBlock()
+			}
+			cls.Methods = append(cls.Methods, &ast.MethodDecl{
+				Span:       mSpan,
+				Visibility: mVis,
+				IsAbstract: mAbstract,
+				IsVirtual:  mVirtual,
+				IsOverride: mOverride,
+				ReturnType: memberType,
+				Name:       memberName.Literal,
+				TypeParams: mTypeParams,
+				Params:     params,
+				Body:       body,
+			})
+			continue
+		}
+
+		// Field declaration.
+		if mAbstract || mVirtual || mOverride {
+			p.addError(mSpan, "fields cannot be marked abstract, virtual, or override")
+		}
+		var init ast.Expr
+		if p.match(token.ASSIGN) {
+			init = p.parseExpr()
+		}
+		p.expect(token.SEMICOLON, "expected ';' after field declaration")
+		cls.Fields = append(cls.Fields, &ast.FieldDecl{
+			Span:       mSpan,
+			Visibility: mVis,
+			Type:       memberType,
+			Name:       memberName.Literal,
+			Init:       init,
+		})
+	}
+
+	p.expect(token.RBRACE, "expected '}' to close class body")
+	return cls
+}
+
+func (p *Parser) parseFuncDecl(start token.Span, vis ast.Visibility) *ast.FuncDecl {
+	retType := p.parseTypeRef()
+	if retType == nil {
+		return nil
+	}
+	nameTok, ok := p.expect(token.IDENT, "expected function name")
+	if !ok {
+		return nil
+	}
+	typeParams := p.parseTypeParams()
+	params := p.parseParamList(false)
+	body := p.parseBlock()
+	return &ast.FuncDecl{
+		Span:       start,
+		Visibility: vis,
+		ReturnType: retType,
+		Name:       nameTok.Literal,
+		TypeParams: typeParams,
+		Params:     params,
+		Body:       body,
+	}
+}
+
+func (p *Parser) parseParamList(allowVisibility bool) []ast.Param {
+	if _, ok := p.expect(token.LPAREN, "expected '('"); !ok {
+		return nil
+	}
+	var params []ast.Param
+	if p.peek().Type != token.RPAREN {
+		for {
+			span := p.peek().Span
+			var vis ast.Visibility
+			var hasVis bool
+			if allowVisibility {
+				vis, hasVis = p.parseVisibility()
+			}
+			t := p.parseTypeRef()
+			if t == nil {
+				break
+			}
+			nameTok, ok := p.expect(token.IDENT, "expected parameter name")
+			if !ok {
+				break
+			}
+			params = append(params, ast.Param{
+				Span:       span,
+				HasVis:     hasVis,
+				Visibility: vis,
+				Type:       t,
+				Name:       nameTok.Literal,
+			})
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+	}
+	p.expect(token.RPAREN, "expected ')' after parameter list")
+	return params
+}
+
+func (p *Parser) parseTypeRef() *ast.TypeRef {
+	tok := p.peek()
+	if tok.Type != token.IDENT {
+		p.addError(tok.Span, "expected type name (got %s)", tok.Type)
+		return nil
+	}
+	p.advance()
+	ref := &ast.TypeRef{
+		Span: tok.Span,
+		Name: tok.Literal,
+	}
+
+	if p.match(token.LT) {
+		for {
+			arg := p.parseTypeRef()
+			if arg == nil {
+				break
+			}
+			ref.TypeArgs = append(ref.TypeArgs, arg)
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+		p.expect(token.GT, "expected '>' after generic type arguments")
+	}
+
+	if p.match(token.QUESTION) {
+		ref.Nullable = true
+	}
+
+	if p.match(token.BANG) {
+		ref.ErrType = p.parseTypeRef()
+	}
+
+	return ref
+}
+
+func (p *Parser) parseBlock() *ast.BlockStmt {
+	openTok, ok := p.expect(token.LBRACE, "expected '{'")
+	if !ok {
+		return &ast.BlockStmt{Span: openTok.Span}
+	}
+	block := &ast.BlockStmt{Span: openTok.Span}
+	for !p.atEnd() && p.peek().Type != token.RBRACE {
+		stmt := p.parseStmt()
+		if stmt != nil {
+			block.Stmts = append(block.Stmts, stmt)
+		}
+	}
+	p.expect(token.RBRACE, "expected '}'")
+	return block
+}
+
+func (p *Parser) parseStmt() ast.Stmt {
+	switch p.peek().Type {
+	case token.LBRACE:
+		return p.parseBlock()
+	case token.VAR:
+		return p.parseVarDecl(true)
+	case token.IF:
+		return p.parseIfStmt()
+	case token.WHILE:
+		return p.parseWhileStmt()
+	case token.FOR:
+		return p.parseForStmt()
+	case token.RETURN:
+		return p.parseReturnStmt()
+	case token.FAIL:
+		return p.parseFailStmt()
+	case token.BREAK:
+		tok := p.advance()
+		p.expect(token.SEMICOLON, "expected ';' after 'break'")
+		return &ast.BreakStmt{Span: tok.Span}
+	case token.CONTINUE:
+		tok := p.advance()
+		p.expect(token.SEMICOLON, "expected ';' after 'continue'")
+		return &ast.ContinueStmt{Span: tok.Span}
+	}
+
+	if p.looksLikeTypedVarDecl() {
+		return p.parseTypedVarDecl(true)
+	}
+
+	return p.parseExprOrAssignStmt(true)
+}
+
+func (p *Parser) looksLikeTypedVarDecl() bool {
+	if p.peek().Type != token.IDENT {
+		return false
+	}
+	// Save and speculatively scan a type ref followed by an identifier.
+	savePos := p.pos
+	saveErrs := len(p.errors)
+	_ = p.parseTypeRef()
+	ok := p.peek().Type == token.IDENT
+	p.pos = savePos
+	p.errors = p.errors[:saveErrs]
+	return ok
+}
+
+func (p *Parser) parseVarDecl(expectSemi bool) *ast.VarDeclStmt {
+	tok := p.advance() // var
+	nameTok, ok := p.expect(token.IDENT, "expected variable name after 'var'")
+	if !ok {
+		return nil
+	}
+	if _, ok := p.expect(token.ASSIGN, "expected '=' in 'var' declaration"); !ok {
+		return nil
+	}
+	init := p.parseExpr()
+	if expectSemi {
+		p.expect(token.SEMICOLON, "expected ';' after variable declaration")
+	}
+	return &ast.VarDeclStmt{
+		Span: tok.Span,
+		Name: nameTok.Literal,
+		Init: init,
+	}
+}
+
+func (p *Parser) parseTypedVarDecl(expectSemi bool) *ast.VarDeclStmt {
+	span := p.peek().Span
+	t := p.parseTypeRef()
+	if t == nil {
+		return nil
+	}
+	nameTok, ok := p.expect(token.IDENT, "expected variable name")
+	if !ok {
+		return nil
+	}
+	var init ast.Expr
+	if p.match(token.ASSIGN) {
+		init = p.parseExpr()
+	}
+	if expectSemi {
+		p.expect(token.SEMICOLON, "expected ';' after variable declaration")
+	}
+	return &ast.VarDeclStmt{
+		Span: span,
+		Type: t,
+		Name: nameTok.Literal,
+		Init: init,
+	}
+}
+
+func (p *Parser) parseIfStmt() *ast.IfStmt {
+	tok := p.advance() // if
+	cond := p.parseExpr()
+	thenBlock := p.parseBlock()
+	var elseStmt ast.Stmt
+	if p.match(token.ELSE) {
+		if p.peek().Type == token.IF {
+			elseStmt = p.parseIfStmt()
+		} else {
+			elseStmt = p.parseBlock()
+		}
+	}
+	return &ast.IfStmt{
+		Span: tok.Span,
+		Cond: cond,
+		Then: thenBlock,
+		Else: elseStmt,
+	}
+}
+
+func (p *Parser) parseWhileStmt() *ast.WhileStmt {
+	tok := p.advance() // while
+	cond := p.parseExpr()
+	body := p.parseBlock()
+	return &ast.WhileStmt{
+		Span: tok.Span,
+		Cond: cond,
+		Body: body,
+	}
+}
+
+func (p *Parser) parseForStmt() *ast.ForStmt {
+	tok := p.advance() // for
+	var init ast.Stmt
+	if !p.match(token.SEMICOLON) {
+		switch {
+		case p.peek().Type == token.VAR:
+			init = p.parseVarDecl(false)
+		case p.looksLikeTypedVarDecl():
+			init = p.parseTypedVarDecl(false)
+		default:
+			init = p.parseExprOrAssignStmt(false)
+		}
+		p.expect(token.SEMICOLON, "expected ';' after for initializer")
+	}
+
+	var cond ast.Expr
+	if !p.match(token.SEMICOLON) {
+		cond = p.parseExpr()
+		p.expect(token.SEMICOLON, "expected ';' after for condition")
+	}
+
+	var post ast.Stmt
+	if p.peek().Type != token.LBRACE {
+		post = p.parseExprOrAssignStmt(false)
+	}
+
+	body := p.parseBlock()
+	return &ast.ForStmt{
+		Span: tok.Span,
+		Init: init,
+		Cond: cond,
+		Post: post,
+		Body: body,
+	}
+}
+
+func (p *Parser) parseReturnStmt() *ast.ReturnStmt {
+	tok := p.advance() // return
+	var val ast.Expr
+	if p.peek().Type != token.SEMICOLON {
+		val = p.parseExpr()
+	}
+	p.expect(token.SEMICOLON, "expected ';' after return statement")
+	return &ast.ReturnStmt{Span: tok.Span, Value: val}
+}
+
+func (p *Parser) parseFailStmt() *ast.FailStmt {
+	tok := p.advance() // fail
+	val := p.parseExpr()
+	p.expect(token.SEMICOLON, "expected ';' after fail statement")
+	return &ast.FailStmt{Span: tok.Span, Value: val}
+}
+
+func (p *Parser) parseExprOrAssignStmt(expectSemi bool) ast.Stmt {
+	span := p.peek().Span
+	expr := p.parseExpr()
+	if expr == nil {
+		p.advance()
+		return nil
+	}
+	switch op := p.peek().Type; op {
+	case token.ASSIGN, token.PLUS_EQ, token.MINUS_EQ, token.STAR_EQ, token.SLASH_EQ, token.PERCENT_EQ:
+		p.advance()
+		val := p.parseExpr()
+		if expectSemi {
+			p.expect(token.SEMICOLON, "expected ';' after assignment")
+		}
+		return &ast.AssignStmt{Span: span, Target: expr, Op: op, Value: val}
+	}
+	if expectSemi {
+		p.expect(token.SEMICOLON, "expected ';' after expression")
+	}
+	return &ast.ExprStmt{Span: span, Expr: expr}
+}
+
+func (p *Parser) parseExpr() ast.Expr {
+	return p.parseOrExpr()
+}
+
+func (p *Parser) parseOrExpr() ast.Expr {
+	expr := p.parseLogicalOr()
+	if expr == nil {
+		return nil
+	}
+	if p.match(token.OR) {
+		orSpan := p.peekAt(-1).Span
+		// `expr or err { ... }`
+		if p.peek().Type == token.IDENT && p.peekAt(1).Type == token.LBRACE {
+			errTok := p.advance()
+			handler := p.parseBlock()
+			return &ast.OrExpr{
+				Span:    orSpan,
+				Expr:    expr,
+				ErrName: errTok.Literal,
+				Handler: handler,
+			}
+		}
+		// `expr or fallback`
+		fallback := p.parseOrExpr()
+		return &ast.OrExpr{
+			Span:     orSpan,
+			Expr:     expr,
+			Fallback: fallback,
+		}
+	}
+	return expr
+}
+
+func (p *Parser) parseLogicalOr() ast.Expr {
+	left := p.parseLogicalAnd()
+	for p.match(token.OR_OP) {
+		op := p.peekAt(-1)
+		right := p.parseLogicalAnd()
+		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
+}
+
+func (p *Parser) parseLogicalAnd() ast.Expr {
+	left := p.parseEquality()
+	for p.match(token.AND) {
+		op := p.peekAt(-1)
+		right := p.parseEquality()
+		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
+}
+
+func (p *Parser) parseEquality() ast.Expr {
+	left := p.parseComparison()
+	for p.match(token.EQ, token.NEQ) {
+		op := p.peekAt(-1)
+		right := p.parseComparison()
+		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
+}
+
+func (p *Parser) parseComparison() ast.Expr {
+	left := p.parseAdditive()
+	for p.match(token.LT, token.LTE, token.GT, token.GTE) {
+		op := p.peekAt(-1)
+		right := p.parseAdditive()
+		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
+}
+
+func (p *Parser) parseAdditive() ast.Expr {
+	left := p.parseMultiplicative()
+	for p.match(token.PLUS, token.MINUS) {
+		op := p.peekAt(-1)
+		right := p.parseMultiplicative()
+		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
+}
+
+func (p *Parser) parseMultiplicative() ast.Expr {
+	left := p.parseUnary()
+	for p.match(token.STAR, token.SLASH, token.PERCENT) {
+		op := p.peekAt(-1)
+		right := p.parseUnary()
+		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
+}
+
+func (p *Parser) parseUnary() ast.Expr {
+	if p.match(token.MINUS, token.BANG) {
+		op := p.peekAt(-1)
+		expr := p.parseUnary()
+		return &ast.UnaryExpr{Span: op.Span, Op: op.Type, Expr: expr}
+	}
+	return p.parsePostfix()
+}
+
+func (p *Parser) parsePostfix() ast.Expr {
+	expr := p.parsePrimary()
+	if expr == nil {
+		return nil
+	}
+	for {
+		switch p.peek().Type {
+		case token.LPAREN:
+			tok := p.advance()
+			args := p.parseArgList()
+			expr = &ast.CallExpr{Span: tok.Span, Callee: expr, Args: args}
+		case token.DOT:
+			tok := p.advance()
+			nameTok, ok := p.expect(token.IDENT, "expected member name after '.'")
+			if !ok {
+				return expr
+			}
+			expr = &ast.MemberExpr{Span: tok.Span, Object: expr, Name: nameTok.Literal}
+		case token.LBRACKET:
+			tok := p.advance()
+			idx := p.parseExpr()
+			p.expect(token.RBRACKET, "expected ']' after index expression")
+			expr = &ast.IndexExpr{Span: tok.Span, Object: expr, Index: idx}
+		case token.QUESTION:
+			tok := p.advance()
+			expr = &ast.PropagateExpr{Span: tok.Span, Expr: expr}
+		default:
+			return expr
+		}
+	}
+}
+
+func (p *Parser) parseArgList() []ast.Expr {
+	var args []ast.Expr
+	if p.peek().Type != token.RPAREN {
+		for {
+			args = append(args, p.parseExpr())
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+	}
+	p.expect(token.RPAREN, "expected ')' after arguments")
+	return args
+}
+
+func (p *Parser) parsePrimary() ast.Expr {
+	tok := p.peek()
+	switch tok.Type {
+	case token.INT:
+		p.advance()
+		val, err := strconv.ParseInt(tok.Literal, 10, 64)
+		if err != nil {
+			p.addError(tok.Span, "invalid integer literal %q", tok.Literal)
+		}
+		return &ast.IntLit{Span: tok.Span, Value: val}
+	case token.FLOAT:
+		p.advance()
+		val, err := strconv.ParseFloat(tok.Literal, 64)
+		if err != nil {
+			p.addError(tok.Span, "invalid float literal %q", tok.Literal)
+		}
+		return &ast.FloatLit{Span: tok.Span, Value: val}
+	case token.STRING:
+		p.advance()
+		return &ast.StringLit{Span: tok.Span, Value: tok.Literal}
+	case token.CHAR:
+		p.advance()
+		r, _ := utf8.DecodeRuneInString(tok.Literal)
+		return &ast.CharLit{Span: tok.Span, Value: r}
+	case token.TRUE:
+		p.advance()
+		return &ast.BoolLit{Span: tok.Span, Value: true}
+	case token.FALSE:
+		p.advance()
+		return &ast.BoolLit{Span: tok.Span, Value: false}
+	case token.NULL:
+		p.advance()
+		return &ast.NullLit{Span: tok.Span}
+	case token.THIS:
+		p.advance()
+		return &ast.ThisExpr{Span: tok.Span}
+	case token.BASE:
+		p.advance()
+		return &ast.BaseExpr{Span: tok.Span}
+	case token.IDENT:
+		p.advance()
+		return &ast.IdentExpr{Span: tok.Span, Name: tok.Literal}
+	case token.INTERP_BEGIN:
+		return p.parseInterpString()
+	case token.LPAREN:
+		p.advance()
+		expr := p.parseExpr()
+		p.expect(token.RPAREN, "expected ')'")
+		return expr
+	case token.NEW:
+		return p.parseNewExpr()
+	case token.LBRACKET:
+		return p.parseListLit()
+	case token.LBRACE:
+		return p.parseMapLit()
+	default:
+		p.addError(tok.Span, "unexpected token %s", tok.Type)
+		return nil
+	}
+}
+
+func (p *Parser) parseInterpString() *ast.InterpStringExpr {
+	start := p.advance().Span // INTERP_BEGIN
+	expr := &ast.InterpStringExpr{Span: start}
+	for !p.atEnd() && p.peek().Type != token.INTERP_END {
+		if p.peek().Type == token.INTERP_TEXT {
+			t := p.advance()
+			if t.Literal != "" {
+				expr.Parts = append(expr.Parts, ast.InterpPart{Text: t.Literal})
+			}
+			continue
+		}
+		if p.match(token.LBRACE) {
+			inner := p.parseExpr()
+			p.expect(token.RBRACE, "expected '}' to close interpolated expression")
+			expr.Parts = append(expr.Parts, ast.InterpPart{IsExpr: true, Expr: inner})
+			continue
+		}
+		p.addError(p.peek().Span, "unexpected token %s in interpolated string", p.peek().Type)
+		break
+	}
+	p.expect(token.INTERP_END, "expected closing '\"' for interpolated string")
+	return expr
+}
+
+func (p *Parser) parseNewExpr() *ast.NewExpr {
+	start := p.advance().Span // new
+	t := p.parseTypeRef()
+	if _, ok := p.expect(token.LPAREN, "expected '(' after type in 'new' expression"); !ok {
+		return &ast.NewExpr{Span: start, Type: t}
+	}
+	args := p.parseArgList()
+	return &ast.NewExpr{Span: start, Type: t, Args: args}
+}
+
+func (p *Parser) parseListLit() *ast.ListLit {
+	start := p.advance().Span // [
+	var elems []ast.Expr
+	if p.peek().Type != token.RBRACKET {
+		for {
+			elems = append(elems, p.parseExpr())
+			if !p.match(token.COMMA) {
+				break
+			}
+			if p.peek().Type == token.RBRACKET {
+				break
+			}
+		}
+	}
+	p.expect(token.RBRACKET, "expected ']' to close list literal")
+	return &ast.ListLit{Span: start, Elements: elems}
+}
+
+func (p *Parser) parseMapLit() *ast.MapLit {
+	start := p.advance().Span // {
+	var entries []ast.MapEntry
+	if p.peek().Type != token.RBRACE {
+		for {
+			k := p.parseExpr()
+			p.expect(token.COLON, "expected ':' after map key")
+			v := p.parseExpr()
+			entries = append(entries, ast.MapEntry{Key: k, Value: v})
+			if !p.match(token.COMMA) {
+				break
+			}
+			if p.peek().Type == token.RBRACE {
+				break
+			}
+		}
+	}
+	p.expect(token.RBRACE, "expected '}' to close map literal")
+	return &ast.MapLit{Span: start, Entries: entries}
+}

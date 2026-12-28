@@ -1,0 +1,451 @@
+package ast
+
+import "github.com/marshlang/marsh/internal/token"
+
+// Visibility represents member or declaration access level.
+type Visibility int
+
+const (
+	VisPrivate Visibility = iota
+	VisProtected
+	VisPublic
+)
+
+func (v Visibility) String() string {
+	switch v {
+	case VisPublic:
+		return "pub"
+	case VisProtected:
+		return "prot"
+	default:
+		return "priv"
+	}
+}
+
+// File is the root AST node for a single .mr source file.
+type File struct {
+	Path    string
+	Imports []*ImportDecl
+	Decls   []Decl
+}
+
+// ImportDecl represents `import a.b.c [as alias];`.
+type ImportDecl struct {
+	Span  token.Span
+	Path  []string
+	Alias string
+}
+
+// Decl is implemented by all top-level declarations.
+type Decl interface {
+	declNode()
+	GetSpan() token.Span
+}
+
+// TypeRef represents a syntactic type annotation.
+type TypeRef struct {
+	Span     token.Span
+	Name     string
+	TypeArgs []*TypeRef
+	Nullable bool     // T?
+	ErrType  *TypeRef // T!E
+}
+
+// Param represents a function, method, or primary constructor parameter.
+type Param struct {
+	Span       token.Span
+	HasVis     bool
+	Visibility Visibility
+	Type       *TypeRef
+	Name       string
+}
+
+// EnumDecl represents `[@error] [pub|priv|prot] enum Name { A, B }`.
+type EnumDecl struct {
+	Span       token.Span
+	IsError    bool
+	Visibility Visibility
+	Name       string
+	Variants   []string
+}
+
+func (*EnumDecl) declNode()           {}
+func (d *EnumDecl) GetSpan() token.Span { return d.Span }
+
+// InterfaceMethod represents a method signature inside an interface.
+type InterfaceMethod struct {
+	Span       token.Span
+	ReturnType *TypeRef
+	Name       string
+	Params     []Param
+}
+
+// InterfaceDecl represents `[pub|priv|prot] interface Name [<T>] [: Bases] { ... }`.
+type InterfaceDecl struct {
+	Span       token.Span
+	Visibility Visibility
+	Name       string
+	TypeParams []string
+	Bases      []*TypeRef
+	Methods    []*InterfaceMethod
+}
+
+func (*InterfaceDecl) declNode()           {}
+func (d *InterfaceDecl) GetSpan() token.Span { return d.Span }
+
+// FieldDecl represents a class field declaration.
+type FieldDecl struct {
+	Span       token.Span
+	Visibility Visibility
+	Type       *TypeRef
+	Name       string
+	Init       Expr
+}
+
+// MethodDecl represents a method inside a class.
+type MethodDecl struct {
+	Span       token.Span
+	Visibility Visibility
+	IsAbstract bool
+	IsVirtual  bool
+	IsOverride bool
+	ReturnType *TypeRef
+	Name       string
+	TypeParams []string
+	Params     []Param
+	Body       *BlockStmt // nil for abstract methods
+}
+
+// ClassDecl represents `[pub|priv|prot] [abstract] class Name [<T>] [(params)] [: Bases] { ... }`.
+type ClassDecl struct {
+	Span          token.Span
+	Visibility    Visibility
+	IsAbstract    bool
+	Name          string
+	TypeParams    []string
+	PrimaryParams []Param
+	Bases         []*TypeRef
+	Fields        []*FieldDecl
+	Methods       []*MethodDecl
+}
+
+func (*ClassDecl) declNode()           {}
+func (d *ClassDecl) GetSpan() token.Span { return d.Span }
+
+// FuncDecl represents a top-level function declaration.
+type FuncDecl struct {
+	Span       token.Span
+	Visibility Visibility
+	ReturnType *TypeRef
+	Name       string
+	TypeParams []string
+	Params     []Param
+	Body       *BlockStmt
+}
+
+func (*FuncDecl) declNode()           {}
+func (d *FuncDecl) GetSpan() token.Span { return d.Span }
+
+// Stmt is implemented by all statement nodes.
+type Stmt interface {
+	stmtNode()
+	GetSpan() token.Span
+}
+
+// BlockStmt represents `{ stmt* }`.
+type BlockStmt struct {
+	Span  token.Span
+	Stmts []Stmt
+}
+
+func (*BlockStmt) stmtNode()           {}
+func (s *BlockStmt) GetSpan() token.Span { return s.Span }
+
+// VarDeclStmt represents `var name = expr;` or `Type name [= expr];`.
+type VarDeclStmt struct {
+	Span token.Span
+	Type *TypeRef // nil for `var`
+	Name string
+	Init Expr
+}
+
+func (*VarDeclStmt) stmtNode()           {}
+func (s *VarDeclStmt) GetSpan() token.Span { return s.Span }
+
+// AssignStmt represents `target op= value;`.
+type AssignStmt struct {
+	Span   token.Span
+	Target Expr
+	Op     token.Type // ASSIGN, PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, PERCENT_EQ
+	Value  Expr
+}
+
+func (*AssignStmt) stmtNode()           {}
+func (s *AssignStmt) GetSpan() token.Span { return s.Span }
+
+// ExprStmt evaluates an expression and discards its result.
+type ExprStmt struct {
+	Span token.Span
+	Expr Expr
+}
+
+func (*ExprStmt) stmtNode()           {}
+func (s *ExprStmt) GetSpan() token.Span { return s.Span }
+
+// IfStmt represents `if cond { ... } else ...`.
+type IfStmt struct {
+	Span token.Span
+	Cond Expr
+	Then *BlockStmt
+	Else Stmt // *IfStmt, *BlockStmt, or nil
+}
+
+func (*IfStmt) stmtNode()           {}
+func (s *IfStmt) GetSpan() token.Span { return s.Span }
+
+// WhileStmt represents `while cond { ... }`.
+type WhileStmt struct {
+	Span token.Span
+	Cond Expr
+	Body *BlockStmt
+}
+
+func (*WhileStmt) stmtNode()           {}
+func (s *WhileStmt) GetSpan() token.Span { return s.Span }
+
+// ForStmt represents `for init; cond; post { ... }`.
+type ForStmt struct {
+	Span token.Span
+	Init Stmt
+	Cond Expr
+	Post Stmt
+	Body *BlockStmt
+}
+
+func (*ForStmt) stmtNode()           {}
+func (s *ForStmt) GetSpan() token.Span { return s.Span }
+
+// ReturnStmt represents `return [expr];`.
+type ReturnStmt struct {
+	Span  token.Span
+	Value Expr
+}
+
+func (*ReturnStmt) stmtNode()           {}
+func (s *ReturnStmt) GetSpan() token.Span { return s.Span }
+
+// FailStmt represents `fail expr;`.
+type FailStmt struct {
+	Span  token.Span
+	Value Expr
+}
+
+func (*FailStmt) stmtNode()           {}
+func (s *FailStmt) GetSpan() token.Span { return s.Span }
+
+// BreakStmt represents `break;`.
+type BreakStmt struct {
+	Span token.Span
+}
+
+func (*BreakStmt) stmtNode()           {}
+func (s *BreakStmt) GetSpan() token.Span { return s.Span }
+
+// ContinueStmt represents `continue;`.
+type ContinueStmt struct {
+	Span token.Span
+}
+
+func (*ContinueStmt) stmtNode()           {}
+func (s *ContinueStmt) GetSpan() token.Span { return s.Span }
+
+// Expr is implemented by all expression nodes.
+type Expr interface {
+	exprNode()
+	GetSpan() token.Span
+}
+
+type IntLit struct {
+	Span  token.Span
+	Value int64
+}
+
+func (*IntLit) exprNode()           {}
+func (e *IntLit) GetSpan() token.Span { return e.Span }
+
+type FloatLit struct {
+	Span  token.Span
+	Value float64
+}
+
+func (*FloatLit) exprNode()           {}
+func (e *FloatLit) GetSpan() token.Span { return e.Span }
+
+type StringLit struct {
+	Span  token.Span
+	Value string
+}
+
+func (*StringLit) exprNode()           {}
+func (e *StringLit) GetSpan() token.Span { return e.Span }
+
+type CharLit struct {
+	Span  token.Span
+	Value rune
+}
+
+func (*CharLit) exprNode()           {}
+func (e *CharLit) GetSpan() token.Span { return e.Span }
+
+type BoolLit struct {
+	Span  token.Span
+	Value bool
+}
+
+func (*BoolLit) exprNode()           {}
+func (e *BoolLit) GetSpan() token.Span { return e.Span }
+
+type NullLit struct {
+	Span token.Span
+}
+
+func (*NullLit) exprNode()           {}
+func (e *NullLit) GetSpan() token.Span { return e.Span }
+
+type ThisExpr struct {
+	Span token.Span
+}
+
+func (*ThisExpr) exprNode()           {}
+func (e *ThisExpr) GetSpan() token.Span { return e.Span }
+
+type BaseExpr struct {
+	Span token.Span
+}
+
+func (*BaseExpr) exprNode()           {}
+func (e *BaseExpr) GetSpan() token.Span { return e.Span }
+
+type IdentExpr struct {
+	Span token.Span
+	Name string
+}
+
+func (*IdentExpr) exprNode()           {}
+func (e *IdentExpr) GetSpan() token.Span { return e.Span }
+
+// InterpPart is either a literal string segment or an interpolated expression.
+type InterpPart struct {
+	IsExpr bool
+	Text   string
+	Expr   Expr
+}
+
+// InterpStringExpr represents `$"Hello, {name}!"`.
+type InterpStringExpr struct {
+	Span  token.Span
+	Parts []InterpPart
+}
+
+func (*InterpStringExpr) exprNode()           {}
+func (e *InterpStringExpr) GetSpan() token.Span { return e.Span }
+
+// ListLit represents `[e1, e2, ...]`.
+type ListLit struct {
+	Span     token.Span
+	Elements []Expr
+}
+
+func (*ListLit) exprNode()           {}
+func (e *ListLit) GetSpan() token.Span { return e.Span }
+
+// MapEntry is a single key: value pair in a MapLit.
+type MapEntry struct {
+	Key   Expr
+	Value Expr
+}
+
+// MapLit represents `{k1: v1, k2: v2}`.
+type MapLit struct {
+	Span    token.Span
+	Entries []MapEntry
+}
+
+func (*MapLit) exprNode()           {}
+func (e *MapLit) GetSpan() token.Span { return e.Span }
+
+type UnaryExpr struct {
+	Span token.Span
+	Op   token.Type
+	Expr Expr
+}
+
+func (*UnaryExpr) exprNode()           {}
+func (e *UnaryExpr) GetSpan() token.Span { return e.Span }
+
+type BinaryExpr struct {
+	Span  token.Span
+	Left  Expr
+	Op    token.Type
+	Right Expr
+}
+
+func (*BinaryExpr) exprNode()           {}
+func (e *BinaryExpr) GetSpan() token.Span { return e.Span }
+
+type CallExpr struct {
+	Span   token.Span
+	Callee Expr
+	Args   []Expr
+}
+
+func (*CallExpr) exprNode()           {}
+func (e *CallExpr) GetSpan() token.Span { return e.Span }
+
+type MemberExpr struct {
+	Span   token.Span
+	Object Expr
+	Name   string
+}
+
+func (*MemberExpr) exprNode()           {}
+func (e *MemberExpr) GetSpan() token.Span { return e.Span }
+
+type IndexExpr struct {
+	Span   token.Span
+	Object Expr
+	Index  Expr
+}
+
+func (*IndexExpr) exprNode()           {}
+func (e *IndexExpr) GetSpan() token.Span { return e.Span }
+
+type NewExpr struct {
+	Span token.Span
+	Type *TypeRef
+	Args []Expr
+}
+
+func (*NewExpr) exprNode()           {}
+func (e *NewExpr) GetSpan() token.Span { return e.Span }
+
+// PropagateExpr represents `expr?`.
+type PropagateExpr struct {
+	Span token.Span
+	Expr Expr
+}
+
+func (*PropagateExpr) exprNode()           {}
+func (e *PropagateExpr) GetSpan() token.Span { return e.Span }
+
+// OrExpr represents `expr or fallback` or `expr or err { ... }`.
+type OrExpr struct {
+	Span     token.Span
+	Expr     Expr
+	Fallback Expr       // non-nil for `expr or value`
+	ErrName  string     // non-empty for `expr or err { ... }`
+	Handler  *BlockStmt // non-nil for `expr or err { ... }`
+}
+
+func (*OrExpr) exprNode()           {}
+func (e *OrExpr) GetSpan() token.Span { return e.Span }
