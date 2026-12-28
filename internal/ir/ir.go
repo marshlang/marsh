@@ -413,6 +413,7 @@ type FieldRef struct {
 	Object Expr // nil means implicit `this`
 	Owner  string
 	Name   string
+	Safe   bool
 }
 
 type EnumVariant struct {
@@ -477,6 +478,7 @@ type Call struct {
 	Receiver  Expr   // non-nil for method calls
 	Method    string // non-empty for method calls
 	BaseClass string // non-empty for non-virtual base.Method() calls
+	Safe      bool   // true for `?.` safe method call
 	Args      []Expr
 }
 

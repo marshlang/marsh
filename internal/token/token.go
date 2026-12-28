@@ -79,6 +79,7 @@ const (
 	BANG       // !
 	QUESTION   // ?
 	COALESCE   // ??
+	SAFE_DOT   // ?.
 
 	// Delimiters.
 	COLON     // :
@@ -160,6 +161,7 @@ var typeNames = map[Type]string{
 	BANG:         "!",
 	QUESTION:     "?",
 	COALESCE:     "??",
+	SAFE_DOT:     "?.",
 	COLON:        ":",
 	SEMICOLON:    ";",
 	COMMA:        ",",

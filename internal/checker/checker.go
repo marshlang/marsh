@@ -857,10 +857,11 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		if cond.ExprType().Kind != ir.TypeBool && cond.ExprType().Kind != ir.TypeInvalid {
 			c.addError(st.Cond.GetSpan(), "if condition must be bool, got '%s'", cond.ExprType())
 		}
-		thenBlk := c.checkBlock(st.Then, sc)
+		thenScope, elseScope := c.narrowNullScopes(st.Cond, sc)
+		thenBlk := c.checkBlock(st.Then, thenScope)
 		var elseSt ir.Stmt
 		if st.Else != nil {
-			elseSt = c.checkStmt(st.Else, sc)
+			elseSt = c.checkStmt(st.Else, elseScope)
 		}
 		return &ir.If{Span: st.Span, Cond: cond, Then: thenBlk, Else: elseSt}
 	case *ast.WhileStmt:
@@ -1118,22 +1119,34 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 			}
 		}
 		obj := c.checkExpr(ex.Object, sc)
-		if obj.ExprType().Kind == ir.TypeClass {
-			cls := c.prog.Classes[obj.ExprType().Name]
+		objType := obj.ExprType()
+		if ex.Safe && objType.Kind == ir.TypeNullable {
+			objType = objType.Elem
+		}
+		if objType.Kind == ir.TypeClass {
+			cls := c.prog.Classes[objType.Name]
 			if f := c.lookupFieldInHierarchy(cls, ex.Name); f != nil {
 				if !c.canAccess(cls.Name, f.Visibility) {
 					c.addError(ex.Span, "field '%s.%s' is not accessible", cls.Name, f.Name)
 				}
-				r := &ir.FieldRef{Object: obj, Owner: f.Owner, Name: f.Name}
-				r.Span, r.Type = ex.Span, f.Type
+				ft := f.Type
+				if ex.Safe {
+					ft = ir.NewNullable(ft)
+				}
+				r := &ir.FieldRef{Object: obj, Owner: f.Owner, Name: f.Name, Safe: ex.Safe}
+				r.Span, r.Type = ex.Span, ft
 				return r
 			}
 			if p := c.lookupPropInHierarchy(cls, ex.Name); p != nil {
 				if !p.HasGet || !c.canAccess(p.Owner, p.GetVis) {
 					c.addError(ex.Span, "property '%s.%s' getter is not accessible", cls.Name, p.Name)
 				}
-				r := &ir.Call{Receiver: obj, Method: "get_" + p.Name}
-				r.Span, r.Type = ex.Span, p.Type
+				pt := p.Type
+				if ex.Safe {
+					pt = ir.NewNullable(pt)
+				}
+				r := &ir.Call{Receiver: obj, Method: "get_" + p.Name, Safe: ex.Safe}
+				r.Span, r.Type = ex.Span, pt
 				return r
 			}
 			c.addError(ex.Span, "class '%s' has no field or property '%s'", cls.Name, ex.Name)
@@ -1306,11 +1319,15 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			return r
 		}
 		obj := c.checkExpr(mem.Object, sc)
-		r := &ir.Call{Receiver: obj, Method: mem.Name, Args: args}
+		objType := obj.ExprType()
+		if mem.Safe && objType.Kind == ir.TypeNullable {
+			objType = objType.Elem
+		}
+		r := &ir.Call{Receiver: obj, Method: mem.Name, Safe: mem.Safe, Args: args}
 		r.Span = ex.Span
-		switch obj.ExprType().Kind {
+		switch objType.Kind {
 		case ir.TypeClass:
-			cls := c.prog.Classes[obj.ExprType().Name]
+			cls := c.prog.Classes[objType.Name]
 			m := c.lookupMethodInHierarchy(cls, mem.Name)
 			if m == nil {
 				c.addError(ex.Span, "class '%s' has no method '%s'", cls.Name, mem.Name)
@@ -1321,10 +1338,14 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 				c.addError(ex.Span, "method '%s.%s' is not accessible", cls.Name, m.Name)
 			}
 			c.checkArgTypes(ex.Args, args, m.Params, cls.Name+"."+m.Name)
-			r.Type = m.ReturnType
+			if mem.Safe {
+				r.Type = ir.NewNullable(m.ReturnType)
+			} else {
+				r.Type = m.ReturnType
+			}
 			return r
 		case ir.TypeInterface:
-			iface := c.prog.Interfaces[obj.ExprType().Name]
+			iface := c.prog.Interfaces[objType.Name]
 			sig, ok := iface.Methods[mem.Name]
 			if !ok {
 				c.addError(ex.Span, "interface '%s' has no method '%s'", iface.Name, mem.Name)
@@ -1332,7 +1353,11 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 				return r
 			}
 			c.checkArgTypes(ex.Args, args, sig.Params, iface.Name+"."+sig.Name)
-			r.Type = sig.ReturnType
+			if mem.Safe {
+				r.Type = ir.NewNullable(sig.ReturnType)
+			} else {
+				r.Type = sig.ReturnType
+			}
 			return r
 		case ir.TypeList:
 			return c.checkListMethod(ex, obj, mem.Name, args)
@@ -1601,6 +1626,36 @@ func (c *Checker) isAssignable(target, value *ir.Type) bool {
 		}
 	}
 	return false
+}
+
+func (c *Checker) narrowNullScopes(cond ast.Expr, sc *scope) (*scope, *scope) {
+	bin, ok := cond.(*ast.BinaryExpr)
+	if !ok || (bin.Op != token.NEQ && bin.Op != token.EQ) {
+		return sc, sc
+	}
+	var varName string
+	if id, ok := bin.Left.(*ast.IdentExpr); ok {
+		if _, isNull := bin.Right.(*ast.NullLit); isNull {
+			varName = id.Name
+		}
+	} else if id, ok := bin.Right.(*ast.IdentExpr); ok {
+		if _, isNull := bin.Left.(*ast.NullLit); isNull {
+			varName = id.Name
+		}
+	}
+	if varName == "" {
+		return sc, sc
+	}
+	t, ok := sc.lookup(varName)
+	if !ok || t.Kind != ir.TypeNullable {
+		return sc, sc
+	}
+	narrowed := newScope(sc)
+	narrowed.define(varName, t.Elem)
+	if bin.Op == token.NEQ {
+		return narrowed, sc
+	}
+	return sc, narrowed
 }
 
 func (c *Checker) canAccessModule(ownerModule string, vis int) bool {

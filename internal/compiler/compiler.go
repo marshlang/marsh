@@ -426,6 +426,17 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.fn.Emit(bytecode.OpLoadLocal, 0, 0, line) // implicit `this`
 		}
 		nameIdx := c.fn.AddConst(bytecode.StringValue(ex.Name))
+		if ex.Safe {
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.fn.Emit(bytecode.OpNull, 0, 0, line)
+			c.fn.Emit(bytecode.OpEq, 0, 0, line)
+			jumpAccess := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+			c.fn.Code[jumpAccess].A = len(c.fn.Code)
+			c.fn.Emit(bytecode.OpGetField, nameIdx, 0, line)
+			c.fn.Code[jumpEnd].A = len(c.fn.Code)
+			return
+		}
 		c.fn.Emit(bytecode.OpGetField, nameIdx, 0, line)
 	case *ir.EnumVariant:
 		idx := c.fn.AddConst(bytecode.EnumValue(ex.EnumName, ex.Variant, ex.Ordinal))
@@ -554,6 +565,21 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		}
 		if ex.Receiver != nil {
 			c.compileExpr(ex.Receiver)
+			if ex.Safe {
+				c.fn.Emit(bytecode.OpDup, 0, 0, line)
+				c.fn.Emit(bytecode.OpNull, 0, 0, line)
+				c.fn.Emit(bytecode.OpEq, 0, 0, line)
+				jumpCall := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+				jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+				c.fn.Code[jumpCall].A = len(c.fn.Code)
+				for _, a := range ex.Args {
+					c.compileExpr(a)
+				}
+				nameIdx := c.fn.AddConst(bytecode.StringValue(ex.Method))
+				c.fn.Emit(bytecode.OpCallMethod, nameIdx, len(ex.Args)+1, line)
+				c.fn.Code[jumpEnd].A = len(c.fn.Code)
+				return
+			}
 			for _, a := range ex.Args {
 				c.compileExpr(a)
 			}

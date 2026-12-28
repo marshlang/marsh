@@ -801,3 +801,51 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunSafeCallAndNullNarrowing(t *testing.T) {
+	src := `
+class User(pub string Name) {
+    pub string Upper() {
+        return Name.ToUpper();
+    }
+}
+
+int main() {
+    User? nobody = null;
+    User? ada = new User("Ada");
+
+    println(nobody?.Name ?? "anon");
+    println(ada?.Name ?? "anon");
+    println(nobody?.Upper() ?? "none");
+    println(ada?.Upper() ?? "none");
+
+    string? greeting = "hello";
+    if greeting != null {
+        println(greeting.ToUpper());
+    }
+
+    string? empty = null;
+    if empty == null {
+        println("was-null");
+    } else {
+        println(empty.ToUpper());
+    }
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"anon",
+		"Ada",
+		"none",
+		"ADA",
+		"HELLO",
+		"was-null",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

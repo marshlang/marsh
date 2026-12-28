@@ -270,6 +270,9 @@ func (l *Lexer) nextToken() token.Token {
 		if l.match('?') {
 			return token.Token{Type: token.COALESCE, Literal: "??", Span: span}
 		}
+		if l.match('.') {
+			return token.Token{Type: token.SAFE_DOT, Literal: "?.", Span: span}
+		}
 		return token.Token{Type: token.QUESTION, Literal: "?", Span: span}
 	case ':':
 		return token.Token{Type: token.COLON, Literal: ":", Span: span}

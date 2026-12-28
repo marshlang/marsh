@@ -445,6 +445,7 @@ type MemberExpr struct {
 	Span   token.Span
 	Object Expr
 	Name   string
+	Safe   bool // true for `?.`
 }
 
 func (*MemberExpr) exprNode()           {}

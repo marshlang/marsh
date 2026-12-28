@@ -944,6 +944,13 @@ func (p *Parser) parsePostfix() ast.Expr {
 				return expr
 			}
 			expr = &ast.MemberExpr{Span: tok.Span, Object: expr, Name: nameTok.Literal}
+		case token.SAFE_DOT:
+			tok := p.advance()
+			nameTok, ok := p.expect(token.IDENT, "expected member name after '?.'")
+			if !ok {
+				return expr
+			}
+			expr = &ast.MemberExpr{Span: tok.Span, Object: expr, Name: nameTok.Literal, Safe: true}
 		case token.LBRACKET:
 			tok := p.advance()
 			idx := p.parseExpr()
