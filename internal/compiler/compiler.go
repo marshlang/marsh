@@ -463,11 +463,16 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		}
 	case *ir.Call:
 		if ex.IsNative {
+			argc := len(ex.Args)
+			if ex.Receiver != nil {
+				c.compileExpr(ex.Receiver)
+				argc++
+			}
 			for _, a := range ex.Args {
 				c.compileExpr(a)
 			}
 			nameIdx := c.fn.AddConst(bytecode.StringValue(ex.FuncName))
-			c.fn.Emit(bytecode.OpCallNative, nameIdx, len(ex.Args), line)
+			c.fn.Emit(bytecode.OpCallNative, nameIdx, argc, line)
 			return
 		}
 		if ex.Receiver != nil {

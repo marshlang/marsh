@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/marshlang/marsh/internal/bytecode"
 )
@@ -124,7 +125,7 @@ func (v *VM) Run() (int, error) {
 			for i := ins.A - 1; i >= 0; i-- {
 				elems[i] = v.pop()
 			}
-			v.push(bytecode.Value{Kind: bytecode.ValList, List: elems})
+			v.push(bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: elems}})
 
 		case bytecode.OpNewMap:
 			m := make(map[string]bytecode.Value, ins.A)
@@ -141,10 +142,10 @@ func (v *VM) Run() (int, error) {
 			switch obj.Kind {
 			case bytecode.ValList:
 				i := int(idx.Int)
-				if i < 0 || i >= len(obj.List) {
-					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range (len=%d)", ins.Line, i, len(obj.List))
+				if obj.List == nil || i < 0 || i >= len(obj.List.Items) {
+					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range", ins.Line, i)
 				}
-				v.push(obj.List[i])
+				v.push(obj.List.Items[i])
 			case bytecode.ValMap:
 				val, ok := obj.Map[idx.String()]
 				if !ok {
@@ -169,10 +170,10 @@ func (v *VM) Run() (int, error) {
 			switch obj.Kind {
 			case bytecode.ValList:
 				i := int(idx.Int)
-				if i < 0 || i >= len(obj.List) {
+				if obj.List == nil || i < 0 || i >= len(obj.List.Items) {
 					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range", ins.Line, i)
 				}
-				obj.List[i] = val
+				obj.List.Items[i] = val
 			case bytecode.ValMap:
 				obj.Map[idx.String()] = val
 			}
@@ -388,12 +389,90 @@ func (v *VM) callNative(name string, args []bytecode.Value) (bytecode.Value, err
 		case bytecode.ValString:
 			return bytecode.IntValue(int64(len([]rune(args[0].Str)))), nil
 		case bytecode.ValList:
-			return bytecode.IntValue(int64(len(args[0].List))), nil
+			if args[0].List == nil {
+				return bytecode.IntValue(0), nil
+			}
+			return bytecode.IntValue(int64(len(args[0].List.Items))), nil
 		case bytecode.ValMap:
 			return bytecode.IntValue(int64(len(args[0].Map))), nil
 		default:
 			return bytecode.IntValue(0), fmt.Errorf("runtime error: len() not supported on %s", args[0].String())
 		}
+	// List<T> built-in methods.
+	case "__list_Add":
+		args[0].List.Items = append(args[0].List.Items, args[1])
+		return bytecode.NullValue(), nil
+	case "__list_Pop":
+		items := args[0].List.Items
+		if len(items) == 0 {
+			return bytecode.NullValue(), fmt.Errorf("runtime error: cannot Pop() from empty list")
+		}
+		last := items[len(items)-1]
+		args[0].List.Items = items[:len(items)-1]
+		return last, nil
+	case "__list_Len":
+		return bytecode.IntValue(int64(len(args[0].List.Items))), nil
+	case "__list_Contains":
+		for _, el := range args[0].List.Items {
+			if valuesEqual(el, args[1]) {
+				return bytecode.BoolValue(true), nil
+			}
+		}
+		return bytecode.BoolValue(false), nil
+	case "__list_Clear":
+		args[0].List.Items = nil
+		return bytecode.NullValue(), nil
+
+	// Map<K, V> built-in methods.
+	case "__map_Set":
+		args[0].Map[args[1].String()] = args[2]
+		return bytecode.NullValue(), nil
+	case "__map_Get":
+		val, ok := args[0].Map[args[1].String()]
+		if !ok {
+			return bytecode.NullValue(), nil
+		}
+		return val, nil
+	case "__map_ContainsKey":
+		_, ok := args[0].Map[args[1].String()]
+		return bytecode.BoolValue(ok), nil
+	case "__map_Remove":
+		k := args[1].String()
+		_, ok := args[0].Map[k]
+		delete(args[0].Map, k)
+		return bytecode.BoolValue(ok), nil
+	case "__map_Len":
+		return bytecode.IntValue(int64(len(args[0].Map))), nil
+	case "__map_Keys":
+		keys := make([]bytecode.Value, 0, len(args[0].Map))
+		for k := range args[0].Map {
+			keys = append(keys, bytecode.StringValue(k))
+		}
+		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: keys}}, nil
+
+	// string built-in methods.
+	case "__str_Len":
+		return bytecode.IntValue(int64(len([]rune(args[0].Str)))), nil
+	case "__str_Contains":
+		return bytecode.BoolValue(strings.Contains(args[0].Str, args[1].Str)), nil
+	case "__str_StartsWith":
+		return bytecode.BoolValue(strings.HasPrefix(args[0].Str, args[1].Str)), nil
+	case "__str_EndsWith":
+		return bytecode.BoolValue(strings.HasSuffix(args[0].Str, args[1].Str)), nil
+	case "__str_Trim":
+		return bytecode.StringValue(strings.TrimSpace(args[0].Str)), nil
+	case "__str_ToUpper":
+		return bytecode.StringValue(strings.ToUpper(args[0].Str)), nil
+	case "__str_ToLower":
+		return bytecode.StringValue(strings.ToLower(args[0].Str)), nil
+	case "__str_Split":
+		parts := strings.Split(args[0].Str, args[1].Str)
+		items := make([]bytecode.Value, len(parts))
+		for i, p := range parts {
+			items[i] = bytecode.StringValue(p)
+		}
+		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: items}}, nil
+
 	default:
 		return bytecode.NullValue(), fmt.Errorf("runtime error: unknown native function '%s'", name)
 	}

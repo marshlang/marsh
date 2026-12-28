@@ -925,6 +925,12 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			c.checkArgTypes(ex.Args, args, sig.Params, iface.Name+"."+sig.Name)
 			r.Type = sig.ReturnType
 			return r
+		case ir.TypeList:
+			return c.checkListMethod(ex, obj, mem.Name, args)
+		case ir.TypeMap:
+			return c.checkMapMethod(ex, obj, mem.Name, args)
+		case ir.TypeString:
+			return c.checkStringMethod(ex, obj, mem.Name, args)
 		default:
 			if obj.ExprType().Kind != ir.TypeInvalid {
 				c.addError(ex.Span, "cannot call method '%s' on type '%s'", mem.Name, obj.ExprType())
@@ -1102,4 +1108,97 @@ func (c *Checker) lookupMethodInHierarchy(cls *ir.Class, name string) *ir.Method
 		}
 	}
 	return nil
+}
+
+func (c *Checker) checkListMethod(ex *ast.CallExpr, obj ir.Expr, name string, args []ir.Expr) ir.Expr {
+	elemT := obj.ExprType().Elem
+	r := &ir.Call{Receiver: obj, FuncName: "__list_" + name, Method: name, IsNative: true, Args: args}
+	r.Span = ex.Span
+	switch name {
+	case "Add":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "value", Type: elemT}}, "List.Add")
+		r.Type = ir.Void
+	case "Pop":
+		c.checkArgTypes(ex.Args, args, nil, "List.Pop")
+		r.Type = elemT
+	case "Len":
+		c.checkArgTypes(ex.Args, args, nil, "List.Len")
+		r.Type = ir.Int
+	case "Contains":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "value", Type: elemT}}, "List.Contains")
+		r.Type = ir.Bool
+	case "Clear":
+		c.checkArgTypes(ex.Args, args, nil, "List.Clear")
+		r.Type = ir.Void
+	default:
+		c.addError(ex.Span, "type '%s' has no method '%s'", obj.ExprType(), name)
+		r.Type = ir.Invalid
+	}
+	return r
+}
+
+func (c *Checker) checkMapMethod(ex *ast.CallExpr, obj ir.Expr, name string, args []ir.Expr) ir.Expr {
+	keyT := obj.ExprType().Key
+	valT := obj.ExprType().Val
+	r := &ir.Call{Receiver: obj, FuncName: "__map_" + name, Method: name, IsNative: true, Args: args}
+	r.Span = ex.Span
+	switch name {
+	case "Set":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "key", Type: keyT}, {Name: "value", Type: valT}}, "Map.Set")
+		r.Type = ir.Void
+	case "Get":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "key", Type: keyT}}, "Map.Get")
+		r.Type = ir.NewNullable(valT)
+	case "ContainsKey":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "key", Type: keyT}}, "Map.ContainsKey")
+		r.Type = ir.Bool
+	case "Remove":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "key", Type: keyT}}, "Map.Remove")
+		r.Type = ir.Bool
+	case "Len":
+		c.checkArgTypes(ex.Args, args, nil, "Map.Len")
+		r.Type = ir.Int
+	case "Keys":
+		c.checkArgTypes(ex.Args, args, nil, "Map.Keys")
+		r.Type = ir.NewList(keyT)
+	default:
+		c.addError(ex.Span, "type '%s' has no method '%s'", obj.ExprType(), name)
+		r.Type = ir.Invalid
+	}
+	return r
+}
+
+func (c *Checker) checkStringMethod(ex *ast.CallExpr, obj ir.Expr, name string, args []ir.Expr) ir.Expr {
+	r := &ir.Call{Receiver: obj, FuncName: "__str_" + name, Method: name, IsNative: true, Args: args}
+	r.Span = ex.Span
+	switch name {
+	case "Len":
+		c.checkArgTypes(ex.Args, args, nil, "string.Len")
+		r.Type = ir.Int
+	case "Contains":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "sub", Type: ir.String}}, "string.Contains")
+		r.Type = ir.Bool
+	case "StartsWith":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "prefix", Type: ir.String}}, "string.StartsWith")
+		r.Type = ir.Bool
+	case "EndsWith":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "suffix", Type: ir.String}}, "string.EndsWith")
+		r.Type = ir.Bool
+	case "Trim":
+		c.checkArgTypes(ex.Args, args, nil, "string.Trim")
+		r.Type = ir.String
+	case "ToUpper":
+		c.checkArgTypes(ex.Args, args, nil, "string.ToUpper")
+		r.Type = ir.String
+	case "ToLower":
+		c.checkArgTypes(ex.Args, args, nil, "string.ToLower")
+		r.Type = ir.String
+	case "Split":
+		c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "sep", Type: ir.String}}, "string.Split")
+		r.Type = ir.NewList(ir.String)
+	default:
+		c.addError(ex.Span, "type 'string' has no method '%s'", name)
+		r.Type = ir.Invalid
+	}
+	return r
 }

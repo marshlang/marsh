@@ -227,3 +227,36 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunListMapStringMethods(t *testing.T) {
+	src := `
+int main() {
+    var nums = [1, 2];
+    nums.Add(3);
+    println($"len={nums.Len()} has2={nums.Contains(2)} pop={nums.Pop()} lenAfter={nums.Len()}");
+
+    var m = {"a": 1};
+    m.Set("b", 2);
+    println($"mapLen={m.Len()} hasB={m.ContainsKey("b")} rem={m.Remove("a")} mapLen2={m.Len()}");
+
+    var s = "  Hello, Marsh!  ".Trim();
+    println($"{s.ToUpper()} | {s.StartsWith("Hello")} | {s.Contains("Marsh")}");
+    var parts = s.Split(", ");
+    println($"parts={parts.Len()} first={parts[0]} second={parts[1]}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"len=3 has2=true pop=3 lenAfter=2",
+		"mapLen=2 hasB=true rem=true mapLen2=1",
+		"HELLO, MARSH! | true | true",
+		"parts=2 first=Hello second=Marsh!",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

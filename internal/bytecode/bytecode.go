@@ -135,6 +135,11 @@ type ObjectVal struct {
 	Fields    map[string]Value
 }
 
+// ListVal is a reference-typed dynamic list backing List<T>.
+type ListVal struct {
+	Items []Value
+}
+
 // Value is a tagged runtime value shared between constants and the VM stack.
 type Value struct {
 	Kind   ValueKind
@@ -145,7 +150,7 @@ type Value struct {
 	Str    string
 	Enum   EnumVal
 	Obj    *ObjectVal
-	List   []Value
+	List   *ListVal
 	Map    map[string]Value
 }
 
@@ -198,8 +203,11 @@ func (v Value) String() string {
 		}
 		return fmt.Sprintf("<%s>", v.Obj.ClassName)
 	case ValList:
-		parts := make([]string, len(v.List))
-		for i, el := range v.List {
+		if v.List == nil {
+			return "[]"
+		}
+		parts := make([]string, len(v.List.Items))
+		for i, el := range v.List.Items {
 			parts[i] = el.String()
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
