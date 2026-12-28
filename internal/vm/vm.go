@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -473,8 +474,54 @@ func (v *VM) callNative(name string, args []bytecode.Value) (bytecode.Value, err
 		}
 		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: items}}, nil
 
+	// std.fs file I/O primitives.
+	case "readFile":
+		data, err := os.ReadFile(args[0].Str)
+		if err != nil {
+			return mapIoError(err), nil
+		}
+		return bytecode.StringValue(string(data)), nil
+	case "writeFile":
+		if err := os.WriteFile(args[0].Str, []byte(args[1].Str), 0o644); err != nil {
+			return mapIoError(err), nil
+		}
+		return bytecode.NullValue(), nil
+	case "appendFile":
+		f, err := os.OpenFile(args[0].Str, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return mapIoError(err), nil
+		}
+		_, writeErr := f.WriteString(args[1].Str)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return mapIoError(writeErr), nil
+		}
+		if closeErr != nil {
+			return mapIoError(closeErr), nil
+		}
+		return bytecode.NullValue(), nil
+	case "fileExists":
+		_, err := os.Stat(args[0].Str)
+		return bytecode.BoolValue(err == nil), nil
+	case "removeFile":
+		if err := os.Remove(args[0].Str); err != nil {
+			return mapIoError(err), nil
+		}
+		return bytecode.NullValue(), nil
+
 	default:
 		return bytecode.NullValue(), fmt.Errorf("runtime error: unknown native function '%s'", name)
+	}
+}
+
+func mapIoError(err error) bytecode.Value {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return bytecode.ErrorValue(bytecode.EnumValue("IoError", "NotFound", 0))
+	case errors.Is(err, os.ErrPermission):
+		return bytecode.ErrorValue(bytecode.EnumValue("IoError", "PermissionDenied", 1))
+	default:
+		return bytecode.ErrorValue(bytecode.EnumValue("IoError", "Failed", 2))
 	}
 }
 

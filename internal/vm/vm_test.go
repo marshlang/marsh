@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -435,6 +436,63 @@ int main() {
 		t.Fatalf("got exit code %d, want 0", code)
 	}
 	want := "low\nhigh\nno-stock\ntwo\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}
+
+func TestRunStdFs(t *testing.T) {
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "notes.txt"))
+	src := `
+import std.io;
+import std.fs;
+
+int main() {
+    var path = "` + path + `";
+    println($"existsBefore={fileExists(path)}");
+
+    var missing = readFile(path) or "fallback";
+    println($"missing={missing}");
+
+    writeFile(path, "hello") or err {
+        eprintln($"write failed: {err}");
+        return 1;
+    };
+    appendFile(path, " marsh") or err {
+        eprintln($"append failed: {err}");
+        return 1;
+    };
+    println($"existsAfter={fileExists(path)}");
+
+    var content = readFile(path) or err {
+        match err {
+            IoError.NotFound => eprintln("not found"),
+            IoError.PermissionDenied => eprintln("denied"),
+            IoError.Failed => eprintln("failed"),
+        }
+        return 1;
+    };
+    println($"content={content}");
+
+    removeFile(path) or err {
+        eprintln($"remove failed: {err}");
+        return 1;
+    };
+    println($"existsFinal={fileExists(path)}");
+    return 0;
+}
+`
+	code, stdout, stderr := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0 (stderr: %s)", code, stderr)
+	}
+	want := strings.Join([]string{
+		"existsBefore=false",
+		"missing=fallback",
+		"existsAfter=true",
+		"content=hello marsh",
+		"existsFinal=false",
+	}, "\n") + "\n"
 	if stdout != want {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}

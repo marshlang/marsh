@@ -113,6 +113,52 @@ func (c *Checker) registerNatives() {
 		ReturnType: ir.Int,
 		IsNative:   true,
 	}
+
+	// Built-in std.fs error enum and file I/O primitives.
+	ioErrVariants := []string{"NotFound", "PermissionDenied", "Failed"}
+	ioErrMap := make(map[string]int, len(ioErrVariants))
+	for i, v := range ioErrVariants {
+		ioErrMap[v] = i
+	}
+	ioErrType := &ir.Type{Kind: ir.TypeErrorEnum, Name: "IoError", IsError: true}
+	c.prog.Enums["IoError"] = &ir.Enum{
+		Name:     "IoError",
+		IsError:  true,
+		Variants: ioErrMap,
+		Order:    ioErrVariants,
+		Type:     ioErrType,
+	}
+
+	c.natives["readFile"] = &ir.FuncSig{
+		Name:       "readFile",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.String, ioErrType),
+		IsNative:   true,
+	}
+	c.natives["writeFile"] = &ir.FuncSig{
+		Name:       "writeFile",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}, {Name: "content", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
+		IsNative:   true,
+	}
+	c.natives["appendFile"] = &ir.FuncSig{
+		Name:       "appendFile",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}, {Name: "content", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
+		IsNative:   true,
+	}
+	c.natives["fileExists"] = &ir.FuncSig{
+		Name:       "fileExists",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}},
+		ReturnType: ir.Bool,
+		IsNative:   true,
+	}
+	c.natives["removeFile"] = &ir.FuncSig{
+		Name:       "removeFile",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
+		IsNative:   true,
+	}
 }
 
 func (c *Checker) addError(span token.Span, format string, args ...any) {
