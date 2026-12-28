@@ -194,3 +194,21 @@ int main() {
 		t.Fatalf("expected no errors with wildcard arm, got: %v", errs)
 	}
 }
+
+func TestCheckPropertyPrivSetViolation(t *testing.T) {
+	src := `
+class Counter {
+    pub int Count { get; priv set; } = 0;
+}
+
+int main() {
+    var c = new Counter();
+    c.Count = 5;
+    return c.Count;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) == 0 {
+		t.Fatal("expected error when writing to property with 'priv set' from outside class")
+	}
+}

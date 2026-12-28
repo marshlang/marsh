@@ -174,6 +174,18 @@ type Field struct {
 	IsPrimary  bool
 }
 
+// Property represents a resolved class auto-property or computed property.
+type Property struct {
+	Name       string
+	Owner      string
+	Type       *Type
+	HasGet     bool
+	GetVis     int
+	HasSet     bool
+	SetVis     int
+	Backing    string // non-empty for auto-properties
+}
+
 // Class represents a resolved class definition.
 type Class struct {
 	Name       string
@@ -182,6 +194,7 @@ type Class struct {
 	Interfaces []*Interface
 	Fields     []*Field
 	FieldMap   map[string]*Field
+	PropMap    map[string]*Property
 	PrimaryCnt int
 	Methods    map[string]*Method
 	MethodList []*Method

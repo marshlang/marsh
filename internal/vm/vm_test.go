@@ -634,3 +634,33 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunProperties(t *testing.T) {
+	src := `
+class Person(pub string First, pub string Last) {
+    pub int Age { get; priv set; } = 20;
+    pub string Nick { get; set; } = "";
+    pub string FullName => $"{First} {Last}";
+
+    pub void Birthday() {
+        Age++;
+    }
+}
+
+int main() {
+    var p = new Person("Ada", "Lovelace");
+    p.Nick = "Countess";
+    p.Birthday();
+    println($"{p.FullName} ({p.Nick}), age={p.Age}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "Ada Lovelace (Countess), age=21\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

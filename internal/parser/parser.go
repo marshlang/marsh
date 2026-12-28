@@ -390,6 +390,63 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 			continue
 		}
 
+		// Expression-bodied computed property: `pub string FullName => expr;`
+		if p.match(token.FAT_ARROW) {
+			expr := p.parseExpr()
+			p.expect(token.SEMICOLON, "expected ';' after computed property")
+			cls.Properties = append(cls.Properties, &ast.PropertyDecl{
+				Span:       mSpan,
+				Visibility: mVis,
+				Type:       memberType,
+				Name:       memberName.Literal,
+				HasGet:     true,
+				GetVis:     mVis,
+				Computed:   expr,
+			})
+			continue
+		}
+
+		// Auto-property: `pub int Count { get; priv set; } [= expr];`
+		if p.match(token.LBRACE) {
+			prop := &ast.PropertyDecl{
+				Span:       mSpan,
+				Visibility: mVis,
+				Type:       memberType,
+				Name:       memberName.Literal,
+				GetVis:     mVis,
+				SetVis:     mVis,
+			}
+			for !p.atEnd() && p.peek().Type != token.RBRACE {
+				accVis, hasAccVis := p.parseVisibility()
+				accTok, ok := p.expect(token.IDENT, "expected 'get' or 'set' in property declaration")
+				if !ok {
+					break
+				}
+				switch accTok.Literal {
+				case "get":
+					prop.HasGet = true
+					if hasAccVis {
+						prop.GetVis = accVis
+					}
+				case "set":
+					prop.HasSet = true
+					if hasAccVis {
+						prop.SetVis = accVis
+					}
+				default:
+					p.addError(accTok.Span, "expected 'get' or 'set' in property, got '%s'", accTok.Literal)
+				}
+				p.expect(token.SEMICOLON, "expected ';' after property accessor")
+			}
+			p.expect(token.RBRACE, "expected '}' to close property declaration")
+			if p.match(token.ASSIGN) {
+				prop.Init = p.parseExpr()
+			}
+			p.match(token.SEMICOLON) // optional ';' after auto-property initializer
+			cls.Properties = append(cls.Properties, prop)
+			continue
+		}
+
 		// Field declaration.
 		if mAbstract || mVirtual || mOverride {
 			p.addError(mSpan, "fields cannot be marked abstract, virtual, or override")

@@ -318,6 +318,7 @@ func (c *Checker) registerClass(d *ast.ClassDecl) {
 		Name:       d.Name,
 		IsAbstract: d.IsAbstract,
 		FieldMap:   make(map[string]*ir.Field),
+		PropMap:    make(map[string]*ir.Property),
 		Methods:    make(map[string]*ir.Method),
 		Type:       &ir.Type{Kind: ir.TypeClass, Name: d.Name},
 	}
@@ -470,6 +471,33 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 		cls.FieldMap[f.Name] = f
 	}
 
+	// Properties (auto-properties and expression-bodied computed properties).
+	for _, pd := range d.Properties {
+		t := c.resolveType(pd.Type)
+		prop := &ir.Property{
+			Name:   pd.Name,
+			Owner:  cls.Name,
+			Type:   t,
+			HasGet: pd.HasGet,
+			GetVis: int(pd.GetVis),
+			HasSet: pd.HasSet,
+			SetVis: int(pd.SetVis),
+		}
+		if pd.Computed == nil {
+			backing := "__prop_" + pd.Name
+			prop.Backing = backing
+			bf := &ir.Field{
+				Name:       backing,
+				Owner:      cls.Name,
+				Type:       t,
+				Visibility: int(ast.VisPrivate),
+			}
+			cls.Fields = append(cls.Fields, bf)
+			cls.FieldMap[backing] = bf
+		}
+		cls.PropMap[pd.Name] = prop
+	}
+
 	// Method signatures.
 	for _, md := range d.Methods {
 		if _, dup := cls.Methods[md.Name]; dup {
@@ -562,6 +590,50 @@ func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 		f.Init = initExpr
 	}
 
+	// Check property initializers and synthesize getter methods.
+	for _, pd := range d.Properties {
+		prop := cls.PropMap[pd.Name]
+		if pd.Computed != nil {
+			expr := c.checkExpr(pd.Computed, newScope(nil))
+			if !c.isAssignableExpr(prop.Type, expr) {
+				c.addError(pd.Computed.GetSpan(), "computed property '%s' returns '%s', expected '%s'", prop.Name, expr.ExprType(), prop.Type)
+			}
+			getter := &ir.Method{
+				Name:       "get_" + prop.Name,
+				Owner:      cls.Name,
+				Visibility: prop.GetVis,
+				ReturnType: prop.Type,
+				Body: &ir.Block{
+					Stmts: []ir.Stmt{&ir.Return{Span: pd.Span, Value: expr}},
+				},
+			}
+			cls.Methods[getter.Name] = getter
+			cls.MethodList = append(cls.MethodList, getter)
+			continue
+		}
+		if pd.Init != nil {
+			bf := cls.FieldMap[prop.Backing]
+			initExpr := c.checkExpr(pd.Init, newScope(nil))
+			if !c.isAssignableExpr(bf.Type, initExpr) {
+				c.addError(pd.Init.GetSpan(), "cannot assign '%s' to property '%s' of type '%s'", initExpr.ExprType(), prop.Name, prop.Type)
+			}
+			bf.Init = initExpr
+		}
+		ref := &ir.FieldRef{Owner: cls.Name, Name: prop.Backing}
+		ref.Span, ref.Type = pd.Span, prop.Type
+		getter := &ir.Method{
+			Name:       "get_" + prop.Name,
+			Owner:      cls.Name,
+			Visibility: prop.GetVis,
+			ReturnType: prop.Type,
+			Body: &ir.Block{
+				Stmts: []ir.Stmt{&ir.Return{Span: pd.Span, Value: ref}},
+			},
+		}
+		cls.Methods[getter.Name] = getter
+		cls.MethodList = append(cls.MethodList, getter)
+	}
+
 	// Check method bodies.
 	for _, md := range d.Methods {
 		if md.Body == nil {
@@ -635,7 +707,7 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		}
 		return &ir.VarDecl{Span: st.Span, Name: st.Name, Type: t, Init: initExpr}
 	case *ast.AssignStmt:
-		target := c.checkExpr(st.Target, sc)
+		target := c.checkAssignTarget(st.Target, sc)
 		val := c.checkExpr(st.Value, sc)
 		if !c.isAssignableExpr(target.ExprType(), val) && st.Op == token.ASSIGN {
 			c.addError(st.Span, "cannot assign '%s' to '%s'", val.ExprType(), target.ExprType())
@@ -801,6 +873,13 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 				r.Span, r.Type = ex.Span, f.Type
 				return r
 			}
+			if p := c.lookupPropInHierarchy(c.curClass, ex.Name); p != nil {
+				thisExpr := &ir.ThisExpr{}
+				thisExpr.Span, thisExpr.Type = ex.Span, c.curClass.Type
+				r := &ir.Call{Receiver: thisExpr, Method: "get_" + p.Name}
+				r.Span, r.Type = ex.Span, p.Type
+				return r
+			}
 		}
 		c.addError(ex.Span, "undefined identifier '%s'", ex.Name)
 		r := &ir.VarRef{Name: ex.Name}
@@ -865,7 +944,7 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		}
 		return out
 	case *ast.IncDecExpr:
-		target := c.checkExpr(ex.Target, sc)
+		target := c.checkAssignTarget(ex.Target, sc)
 		switch target.(type) {
 		case *ir.VarRef, *ir.FieldRef, *ir.Index:
 		default:
@@ -906,18 +985,25 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		obj := c.checkExpr(ex.Object, sc)
 		if obj.ExprType().Kind == ir.TypeClass {
 			cls := c.prog.Classes[obj.ExprType().Name]
-			f := c.lookupFieldInHierarchy(cls, ex.Name)
-			if f == nil {
-				c.addError(ex.Span, "class '%s' has no field '%s'", cls.Name, ex.Name)
-				r := &ir.FieldRef{Object: obj, Name: ex.Name}
-				r.Span, r.Type = ex.Span, ir.Invalid
+			if f := c.lookupFieldInHierarchy(cls, ex.Name); f != nil {
+				if !c.canAccess(cls.Name, f.Visibility) {
+					c.addError(ex.Span, "field '%s.%s' is not accessible", cls.Name, f.Name)
+				}
+				r := &ir.FieldRef{Object: obj, Owner: f.Owner, Name: f.Name}
+				r.Span, r.Type = ex.Span, f.Type
 				return r
 			}
-			if !c.canAccess(cls.Name, f.Visibility) {
-				c.addError(ex.Span, "field '%s.%s' is not accessible", cls.Name, f.Name)
+			if p := c.lookupPropInHierarchy(cls, ex.Name); p != nil {
+				if !p.HasGet || !c.canAccess(p.Owner, p.GetVis) {
+					c.addError(ex.Span, "property '%s.%s' getter is not accessible", cls.Name, p.Name)
+				}
+				r := &ir.Call{Receiver: obj, Method: "get_" + p.Name}
+				r.Span, r.Type = ex.Span, p.Type
+				return r
 			}
-			r := &ir.FieldRef{Object: obj, Owner: f.Owner, Name: f.Name}
-			r.Span, r.Type = ex.Span, f.Type
+			c.addError(ex.Span, "class '%s' has no field or property '%s'", cls.Name, ex.Name)
+			r := &ir.FieldRef{Object: obj, Name: ex.Name}
+			r.Span, r.Type = ex.Span, ir.Invalid
 			return r
 		}
 		c.addError(ex.Span, "cannot access member '%s' on type '%s'", ex.Name, obj.ExprType())
@@ -1257,6 +1343,53 @@ func (c *Checker) canAccess(owner string, vis int) bool {
 		}
 	}
 	return false
+}
+
+func (c *Checker) checkAssignTarget(target ast.Expr, sc *scope) ir.Expr {
+	if ident, ok := target.(*ast.IdentExpr); ok {
+		if _, inScope := sc.lookup(ident.Name); !inScope && c.curClass != nil {
+			if c.lookupFieldInHierarchy(c.curClass, ident.Name) == nil {
+				if p := c.lookupPropInHierarchy(c.curClass, ident.Name); p != nil {
+					if !p.HasSet || p.Backing == "" {
+						c.addError(ident.Span, "property '%s.%s' is read-only", p.Owner, p.Name)
+					} else if !c.canAccess(p.Owner, p.SetVis) {
+						c.addError(ident.Span, "property '%s.%s' setter is not accessible", p.Owner, p.Name)
+					}
+					r := &ir.FieldRef{Owner: p.Owner, Name: p.Backing}
+					r.Span, r.Type = ident.Span, p.Type
+					return r
+				}
+			}
+		}
+	}
+	if mem, ok := target.(*ast.MemberExpr); ok {
+		obj := c.checkExpr(mem.Object, sc)
+		if obj.ExprType().Kind == ir.TypeClass {
+			cls := c.prog.Classes[obj.ExprType().Name]
+			if c.lookupFieldInHierarchy(cls, mem.Name) == nil {
+				if p := c.lookupPropInHierarchy(cls, mem.Name); p != nil {
+					if !p.HasSet || p.Backing == "" {
+						c.addError(mem.Span, "property '%s.%s' is read-only", p.Owner, p.Name)
+					} else if !c.canAccess(p.Owner, p.SetVis) {
+						c.addError(mem.Span, "property '%s.%s' setter is not accessible", p.Owner, p.Name)
+					}
+					r := &ir.FieldRef{Object: obj, Owner: p.Owner, Name: p.Backing}
+					r.Span, r.Type = mem.Span, p.Type
+					return r
+				}
+			}
+		}
+	}
+	return c.checkExpr(target, sc)
+}
+
+func (c *Checker) lookupPropInHierarchy(cls *ir.Class, name string) *ir.Property {
+	for cur := cls; cur != nil; cur = cur.Base {
+		if p, ok := cur.PropMap[name]; ok {
+			return p
+		}
+	}
+	return nil
 }
 
 func (c *Checker) lookupFieldInHierarchy(cls *ir.Class, name string) *ir.Field {

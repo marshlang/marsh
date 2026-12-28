@@ -116,6 +116,21 @@ type MethodDecl struct {
 	Body       *BlockStmt // nil for abstract methods
 }
 
+// PropertyDecl represents an auto-property (`pub int Count { get; priv set; } = 0;`)
+// or an expression-bodied computed property (`pub string FullName => ...;`).
+type PropertyDecl struct {
+	Span       token.Span
+	Visibility Visibility
+	Type       *TypeRef
+	Name       string
+	HasGet     bool
+	GetVis     Visibility
+	HasSet     bool
+	SetVis     Visibility
+	Init       Expr // optional initializer for auto-property
+	Computed   Expr // non-nil for `=> expr;` computed property
+}
+
 // ClassDecl represents `[pub|priv|prot] [abstract] class Name [<T>] [(params)] [: Bases] { ... }`.
 type ClassDecl struct {
 	Span          token.Span
@@ -126,6 +141,7 @@ type ClassDecl struct {
 	PrimaryParams []Param
 	Bases         []*TypeRef
 	Fields        []*FieldDecl
+	Properties    []*PropertyDecl
 	Methods       []*MethodDecl
 }
 
