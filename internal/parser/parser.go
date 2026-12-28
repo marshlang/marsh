@@ -948,6 +948,14 @@ func (p *Parser) parsePostfix() ast.Expr {
 	}
 	for {
 		switch p.peek().Type {
+		case token.LT:
+			if tArgs := p.tryParseCallTypeArgs(); tArgs != nil {
+				tok := p.advance() // (
+				args := p.parseArgList()
+				expr = &ast.CallExpr{Span: tok.Span, Callee: expr, TypeArgs: tArgs, Args: args}
+				continue
+			}
+			return expr
 		case token.LPAREN:
 			tok := p.advance()
 			args := p.parseArgList()
@@ -981,6 +989,31 @@ func (p *Parser) parsePostfix() ast.Expr {
 			return expr
 		}
 	}
+}
+
+func (p *Parser) tryParseCallTypeArgs() []*ast.TypeRef {
+	savePos := p.pos
+	saveErrs := len(p.errors)
+	p.advance() // <
+	var args []*ast.TypeRef
+	for {
+		t := p.parseTypeRef()
+		if t == nil {
+			p.pos = savePos
+			p.errors = p.errors[:saveErrs]
+			return nil
+		}
+		args = append(args, t)
+		if !p.match(token.COMMA) {
+			break
+		}
+	}
+	if !p.match(token.GT) || p.peek().Type != token.LPAREN {
+		p.pos = savePos
+		p.errors = p.errors[:saveErrs]
+		return nil
+	}
+	return args
 }
 
 func (p *Parser) parseArgList() []ast.Expr {

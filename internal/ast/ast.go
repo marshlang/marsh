@@ -444,9 +444,10 @@ func (*IsExpr) exprNode()           {}
 func (e *IsExpr) GetSpan() token.Span { return e.Span }
 
 type CallExpr struct {
-	Span   token.Span
-	Callee Expr
-	Args   []Expr
+	Span     token.Span
+	Callee   Expr
+	TypeArgs []*TypeRef
+	Args     []Expr
 }
 
 func (*CallExpr) exprNode()           {}

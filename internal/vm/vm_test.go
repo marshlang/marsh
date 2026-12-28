@@ -920,3 +920,56 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunGenerics(t *testing.T) {
+	src := `
+class Box<T>(pub T Value) {
+    pub T Get() {
+        return Value;
+    }
+}
+
+class Pair<A, B>(pub A First, pub B Second) {}
+
+T Identity<T>(T x) {
+    return x;
+}
+
+T FirstItem<T>(List<T> items) {
+    return items[0];
+}
+
+List<B> Transform<A, B>(List<A> items, Func<A, B> fn) {
+    List<B> out = [];
+    foreach var x in items {
+        out.Add(fn(x));
+    }
+    return out;
+}
+
+int main() {
+    var intBox = new Box<int>(42);
+    var strBox = new Box<string>("marsh");
+    var pair = new Pair<string, int>("age", 7);
+
+    println($"boxes={intBox.Get()},{strBox.Get()} pair={pair.First}:{pair.Second}");
+    println($"id={Identity<int>(9)},{Identity("ok")} first={FirstItem([10, 20, 30])}");
+
+    var doubled = Transform([1, 2, 3], x => x * 10);
+    println($"tx={doubled[0]},{doubled[1]},{doubled[2]}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"boxes=42,marsh pair=age:7",
+		"id=9,ok first=10",
+		"tx=10,20,30",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

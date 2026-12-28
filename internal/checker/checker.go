@@ -60,10 +60,14 @@ type Checker struct {
 	curClass     *ir.Class
 	curRetType   *ir.Type
 	loopDepth    int
-	captureStack []*captureCtx
-	classASTs    map[string]*ast.ClassDecl
-	ifaceASTs    map[string]*ast.InterfaceDecl
-	funcASTs     map[string]*ast.FuncDecl
+	captureStack   []*captureCtx
+	typeParamEnv   map[string]*ir.Type
+	classASTs      map[string]*ast.ClassDecl
+	ifaceASTs      map[string]*ast.InterfaceDecl
+	funcASTs       map[string]*ast.FuncDecl
+	genericClasses map[string]*ast.ClassDecl
+	genericIfaces  map[string]*ast.InterfaceDecl
+	genericFuncs   map[string]*ast.FuncDecl
 }
 
 // New creates a new typechecker instance with built-in stdlib primitives registered.
@@ -75,10 +79,13 @@ func New() *Checker {
 			Classes:    make(map[string]*ir.Class),
 			Functions:  make(map[string]*ir.Func),
 		},
-		natives:   make(map[string]*ir.FuncSig),
-		classASTs: make(map[string]*ast.ClassDecl),
-		ifaceASTs: make(map[string]*ast.InterfaceDecl),
-		funcASTs:  make(map[string]*ast.FuncDecl),
+		natives:        make(map[string]*ir.FuncSig),
+		classASTs:      make(map[string]*ast.ClassDecl),
+		ifaceASTs:      make(map[string]*ast.InterfaceDecl),
+		funcASTs:       make(map[string]*ast.FuncDecl),
+		genericClasses: make(map[string]*ast.ClassDecl),
+		genericIfaces:  make(map[string]*ast.InterfaceDecl),
+		genericFuncs:   make(map[string]*ast.FuncDecl),
 	}
 	c.registerNatives()
 	return c
@@ -298,34 +305,34 @@ func (c *Checker) CheckFile(file *ast.File) (*ir.Program, []Error) {
 
 	// Pass 2: resolve interface methods, class hierarchies, fields, and method signatures.
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.InterfaceDecl); ok {
+		if d, ok := decl.(*ast.InterfaceDecl); ok && len(d.TypeParams) == 0 {
 			c.resolveInterface(d)
 		}
 	}
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.ClassDecl); ok {
+		if d, ok := decl.(*ast.ClassDecl); ok && len(d.TypeParams) == 0 {
 			c.resolveClassHeader(d)
 		}
 	}
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.ClassDecl); ok {
+		if d, ok := decl.(*ast.ClassDecl); ok && len(d.TypeParams) == 0 {
 			c.validateClassHierarchy(d)
 		}
 	}
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.FuncDecl); ok {
+		if d, ok := decl.(*ast.FuncDecl); ok && len(d.TypeParams) == 0 {
 			c.resolveFuncHeader(d)
 		}
 	}
 
 	// Pass 3: typecheck class field initializers, method bodies, and function bodies.
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.ClassDecl); ok {
+		if d, ok := decl.(*ast.ClassDecl); ok && len(d.TypeParams) == 0 {
 			c.checkClassBody(d)
 		}
 	}
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.FuncDecl); ok {
+		if d, ok := decl.(*ast.FuncDecl); ok && len(d.TypeParams) == 0 {
 			c.checkFuncBody(d)
 		}
 	}
@@ -362,6 +369,14 @@ func (c *Checker) registerEnum(d *ast.EnumDecl) {
 }
 
 func (c *Checker) registerInterface(d *ast.InterfaceDecl) {
+	if len(d.TypeParams) > 0 {
+		if _, exists := c.genericIfaces[d.Name]; exists {
+			c.addError(d.Span, "duplicate interface '%s'", d.Name)
+			return
+		}
+		c.genericIfaces[d.Name] = d
+		return
+	}
 	if _, exists := c.prog.Interfaces[d.Name]; exists {
 		c.addError(d.Span, "duplicate interface '%s'", d.Name)
 		return
@@ -378,6 +393,14 @@ func (c *Checker) registerInterface(d *ast.InterfaceDecl) {
 }
 
 func (c *Checker) registerClass(d *ast.ClassDecl) {
+	if len(d.TypeParams) > 0 {
+		if _, exists := c.genericClasses[d.Name]; exists {
+			c.addError(d.Span, "duplicate class '%s'", d.Name)
+			return
+		}
+		c.genericClasses[d.Name] = d
+		return
+	}
 	if _, exists := c.prog.Classes[d.Name]; exists {
 		c.addError(d.Span, "duplicate class '%s'", d.Name)
 		return
@@ -398,6 +421,14 @@ func (c *Checker) registerClass(d *ast.ClassDecl) {
 }
 
 func (c *Checker) registerFunc(d *ast.FuncDecl) {
+	if len(d.TypeParams) > 0 {
+		if _, exists := c.genericFuncs[d.Name]; exists {
+			c.addError(d.Span, "duplicate function '%s'", d.Name)
+			return
+		}
+		c.genericFuncs[d.Name] = d
+		return
+	}
 	if _, exists := c.prog.Functions[d.Name]; exists {
 		c.addError(d.Span, "duplicate function '%s'", d.Name)
 		return
@@ -418,54 +449,73 @@ func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
 	}
 
 	var base *ir.Type
-	switch ref.Name {
-	case "int":
-		base = ir.Int
-	case "float":
-		base = ir.Float
-	case "bool":
-		base = ir.Bool
-	case "char":
-		base = ir.Char
-	case "string":
-		base = ir.String
-	case "void":
-		base = ir.Void
-	case "any":
-		base = ir.Any
-	case "List":
-		if len(ref.TypeArgs) != 1 {
-			c.addError(ref.Span, "List requires exactly 1 type argument")
-			return ir.Invalid
+	if c.typeParamEnv != nil {
+		if sub, ok := c.typeParamEnv[ref.Name]; ok {
+			base = sub
 		}
-		base = ir.NewList(c.resolveType(ref.TypeArgs[0]))
-	case "Map":
-		if len(ref.TypeArgs) != 2 {
-			c.addError(ref.Span, "Map requires exactly 2 type arguments")
-			return ir.Invalid
-		}
-		base = ir.NewMap(c.resolveType(ref.TypeArgs[0]), c.resolveType(ref.TypeArgs[1]))
-	case "Func":
-		if len(ref.TypeArgs) < 1 {
-			c.addError(ref.Span, "Func requires at least 1 type argument (return type)")
-			return ir.Invalid
-		}
-		paramTypes := make([]*ir.Type, len(ref.TypeArgs)-1)
-		for i := 0; i < len(ref.TypeArgs)-1; i++ {
-			paramTypes[i] = c.resolveType(ref.TypeArgs[i])
-		}
-		retType := c.resolveType(ref.TypeArgs[len(ref.TypeArgs)-1])
-		base = ir.NewFunc(paramTypes, retType)
-	default:
-		if cls, ok := c.prog.Classes[ref.Name]; ok {
-			base = cls.Type
-		} else if iface, ok := c.prog.Interfaces[ref.Name]; ok {
-			base = iface.Type
-		} else if en, ok := c.prog.Enums[ref.Name]; ok {
-			base = en.Type
-		} else {
-			c.addError(ref.Span, "unknown type '%s'", ref.Name)
-			return ir.Invalid
+	}
+	if base == nil {
+		switch ref.Name {
+		case "int":
+			base = ir.Int
+		case "float":
+			base = ir.Float
+		case "bool":
+			base = ir.Bool
+		case "char":
+			base = ir.Char
+		case "string":
+			base = ir.String
+		case "void":
+			base = ir.Void
+		case "any":
+			base = ir.Any
+		case "List":
+			if len(ref.TypeArgs) != 1 {
+				c.addError(ref.Span, "List requires exactly 1 type argument")
+				return ir.Invalid
+			}
+			base = ir.NewList(c.resolveType(ref.TypeArgs[0]))
+		case "Map":
+			if len(ref.TypeArgs) != 2 {
+				c.addError(ref.Span, "Map requires exactly 2 type arguments")
+				return ir.Invalid
+			}
+			base = ir.NewMap(c.resolveType(ref.TypeArgs[0]), c.resolveType(ref.TypeArgs[1]))
+		case "Func":
+			if len(ref.TypeArgs) < 1 {
+				c.addError(ref.Span, "Func requires at least 1 type argument (return type)")
+				return ir.Invalid
+			}
+			paramTypes := make([]*ir.Type, len(ref.TypeArgs)-1)
+			for i := 0; i < len(ref.TypeArgs)-1; i++ {
+				paramTypes[i] = c.resolveType(ref.TypeArgs[i])
+			}
+			retType := c.resolveType(ref.TypeArgs[len(ref.TypeArgs)-1])
+			base = ir.NewFunc(paramTypes, retType)
+		default:
+			if cls, ok := c.prog.Classes[ref.Name]; ok {
+				base = cls.Type
+			} else if tmpl, ok := c.genericClasses[ref.Name]; ok {
+				tArgs := make([]*ir.Type, len(ref.TypeArgs))
+				for i, a := range ref.TypeArgs {
+					tArgs[i] = c.resolveType(a)
+				}
+				base = c.instantiateClass(tmpl, tArgs, ref.Span).Type
+			} else if iface, ok := c.prog.Interfaces[ref.Name]; ok {
+				base = iface.Type
+			} else if tmpl, ok := c.genericIfaces[ref.Name]; ok {
+				tArgs := make([]*ir.Type, len(ref.TypeArgs))
+				for i, a := range ref.TypeArgs {
+					tArgs[i] = c.resolveType(a)
+				}
+				base = c.instantiateInterface(tmpl, tArgs, ref.Span).Type
+			} else if en, ok := c.prog.Enums[ref.Name]; ok {
+				base = en.Type
+			} else {
+				c.addError(ref.Span, "unknown type '%s'", ref.Name)
+				return ir.Invalid
+			}
 		}
 	}
 
@@ -1181,9 +1231,12 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 	case *ast.CallExpr:
 		return c.checkCall(ex, sc)
 	case *ast.NewExpr:
-		cls, ok := c.prog.Classes[ex.Type.Name]
+		resolvedT := c.resolveType(ex.Type)
+		cls, ok := c.prog.Classes[resolvedT.Name]
 		if !ok {
-			c.addError(ex.Span, "unknown class '%s'", ex.Type.Name)
+			if resolvedT.Kind != ir.TypeInvalid {
+				c.addError(ex.Span, "unknown class '%s'", ex.Type.Name)
+			}
 			r := &ir.New{ClassName: ex.Type.Name}
 			r.Span, r.Type = ex.Span, ir.Invalid
 			return r
@@ -1291,6 +1344,25 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 				c.addError(ex.Span, "function '%s' is private to module '%s'", fn.Name, fn.Module)
 			}
 			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, fn.Name)
+			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
+			r.Span, r.Type = ex.Span, fn.ReturnType
+			return r
+		}
+		if tmpl, ok := c.genericFuncs[ident.Name]; ok {
+			if !c.canAccessModule(tmpl.Span.File, int(tmpl.Visibility)) {
+				c.addError(ex.Span, "function '%s' is private to module '%s'", tmpl.Name, tmpl.Span.File)
+			}
+			var tArgs []*ir.Type
+			if len(ex.TypeArgs) > 0 {
+				tArgs = make([]*ir.Type, len(ex.TypeArgs))
+				for i, ta := range ex.TypeArgs {
+					tArgs[i] = c.resolveType(ta)
+				}
+			} else {
+				tArgs = c.inferTypeArgs(tmpl, ex.Args, sc)
+			}
+			fn := c.instantiateFunc(tmpl, tArgs, ex.Span)
+			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, tmpl.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 			r.Span, r.Type = ex.Span, fn.ReturnType
 			return r
