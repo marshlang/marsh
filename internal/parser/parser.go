@@ -848,13 +848,49 @@ func (p *Parser) parseOrExpr() ast.Expr {
 }
 
 func (p *Parser) parseNullCoalesce() ast.Expr {
-	left := p.parseLogicalOr()
+	left := p.parseTernary()
 	if p.match(token.COALESCE) {
 		op := p.peekAt(-1)
 		right := p.parseNullCoalesce()
 		return &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
 	}
 	return left
+}
+
+func (p *Parser) parseTernary() ast.Expr {
+	cond := p.parseLogicalOr()
+	if p.peek().Type == token.QUESTION && p.looksLikeTernary() {
+		tok := p.advance() // ?
+		thenExpr := p.parseExpr()
+		p.expect(token.COLON, "expected ':' in ternary expression")
+		elseExpr := p.parseTernary()
+		return &ast.TernaryExpr{Span: tok.Span, Cond: cond, Then: thenExpr, Else: elseExpr}
+	}
+	return cond
+}
+
+func (p *Parser) looksLikeTernary() bool {
+	depth := 0
+	for i := p.pos + 1; i < len(p.tokens); i++ {
+		switch p.tokens[i].Type {
+		case token.LPAREN, token.LBRACKET, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACKET, token.RBRACE:
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case token.COLON:
+			if depth == 0 {
+				return true
+			}
+		case token.SEMICOLON, token.COMMA, token.EOF:
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func (p *Parser) parseLogicalOr() ast.Expr {
@@ -980,6 +1016,9 @@ func (p *Parser) parsePostfix() ast.Expr {
 			p.expect(token.RBRACKET, "expected ']' after index expression")
 			expr = &ast.IndexExpr{Span: tok.Span, Object: expr, Index: idx}
 		case token.QUESTION:
+			if p.looksLikeTernary() {
+				return expr
+			}
 			tok := p.advance()
 			expr = &ast.PropagateExpr{Span: tok.Span, Expr: expr}
 		case token.PLUS_PLUS, token.MINUS_MINUS:

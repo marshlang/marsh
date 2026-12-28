@@ -615,6 +615,14 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 	case *ir.Propagate:
 		c.compileExpr(ex.Expr)
 		c.fn.Emit(bytecode.OpPropagate, 0, 0, line)
+	case *ir.Ternary:
+		c.compileExpr(ex.Cond)
+		jumpElse := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+		c.compileExpr(ex.Then)
+		jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+		c.fn.Code[jumpElse].A = len(c.fn.Code)
+		c.compileExpr(ex.Else)
+		c.fn.Code[jumpEnd].A = len(c.fn.Code)
 	case *ir.Or:
 		c.compileExpr(ex.Expr)
 		jumpOk := c.fn.Emit(bytecode.OpJumpIfOk, 0, 0, line)

@@ -490,6 +490,17 @@ type PropagateExpr struct {
 func (*PropagateExpr) exprNode()           {}
 func (e *PropagateExpr) GetSpan() token.Span { return e.Span }
 
+// TernaryExpr represents `cond ? thenExpr : elseExpr`.
+type TernaryExpr struct {
+	Span token.Span
+	Cond Expr
+	Then Expr
+	Else Expr
+}
+
+func (*TernaryExpr) exprNode()           {}
+func (e *TernaryExpr) GetSpan() token.Span { return e.Span }
+
 // OrExpr represents `expr or fallback` or `expr or err { ... }`.
 type OrExpr struct {
 	Span     token.Span

@@ -514,6 +514,13 @@ type Propagate struct {
 	Expr Expr
 }
 
+type Ternary struct {
+	baseExpr
+	Cond Expr
+	Then Expr
+	Else Expr
+}
+
 type Or struct {
 	baseExpr
 	Expr     Expr

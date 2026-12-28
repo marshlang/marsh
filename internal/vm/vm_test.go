@@ -973,3 +973,35 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunTernaryOperator(t *testing.T) {
+	src := `
+@error enum Err { Fail }
+
+int!Err Ok(int v) {
+    return v;
+}
+
+int!Err Calc(bool flag) {
+    var x = Ok(10)? - 3;
+    var sign = flag ? 1 : -1;
+    return x * sign;
+}
+
+int main() {
+    var a = Calc(true) or 0;
+    var b = Calc(false) or 0;
+    var label = a > 0 ? "pos" : "neg";
+    println($"a={a} b={b} label={label}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "a=7 b=-7 label=pos\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

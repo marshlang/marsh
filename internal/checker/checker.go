@@ -1304,6 +1304,19 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		}
 		r.Type = inner.ExprType().Val
 		return r
+	case *ast.TernaryExpr:
+		cond := c.checkExpr(ex.Cond, sc)
+		if cond.ExprType().Kind != ir.TypeBool && cond.ExprType().Kind != ir.TypeInvalid {
+			c.addError(ex.Cond.GetSpan(), "ternary condition must be bool, got '%s'", cond.ExprType())
+		}
+		thenExpr := c.checkExpr(ex.Then, sc)
+		elseExpr := c.checkExpr(ex.Else, sc)
+		if !c.isAssignable(thenExpr.ExprType(), elseExpr.ExprType()) && !c.isAssignable(elseExpr.ExprType(), thenExpr.ExprType()) {
+			c.addError(ex.Span, "ternary branches have incompatible types '%s' and '%s'", thenExpr.ExprType(), elseExpr.ExprType())
+		}
+		out := &ir.Ternary{Cond: cond, Then: thenExpr, Else: elseExpr}
+		out.Span, out.Type = ex.Span, thenExpr.ExprType()
+		return out
 	case *ast.OrExpr:
 		return c.checkOrExpr(ex, sc, false)
 	case *ast.MatchExpr:
