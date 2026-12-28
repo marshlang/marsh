@@ -96,3 +96,53 @@ int main() { return 0; }
 		t.Fatalf("expected missing module error, got: %v", err)
 	}
 }
+
+func TestLoadStdMarshModules(t *testing.T) {
+	dir := t.TempDir()
+	entry := writeTempFile(t, dir, "main.mr", `
+use std.io;
+use std.math;
+use std.path;
+use std.string;
+
+int main() {
+    println($"math={Abs(-7)},{Clamp(15, 0, 10)},{Pow(2, 5)},{Sum([1, 2, 3, 4])},{Factorial(5)}");
+    println($"path={BaseName("a/b/c.mr")},{DirName("a/b/c.mr")},{Extension("a/b/c.mr")}");
+    println($"str={IsBlank("  ")},{Repeat("ha", 3)},{Join(["x", "y", "z"], "-")}");
+    return 0;
+}
+`)
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "std"))
+	if err != nil {
+		t.Fatalf("abs std: %v", err)
+	}
+	t.Setenv("MARSH_STD", repoRoot)
+
+	file, err := Load(entry)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := vm.New(mod)
+	m.Stdout = &out
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	want := strings.Join([]string{
+		"math=7,10,32,10,120",
+		"path=c.mr,a/b,.mr",
+		"str=true,hahaha,x-y-z",
+	}, "\n") + "\n"
+	if code != 0 || out.String() != want {
+		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
+	}
+}

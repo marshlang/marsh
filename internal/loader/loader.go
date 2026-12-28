@@ -110,8 +110,15 @@ func (l *Loader) visit(absPath, displayPath string) error {
 	return nil
 }
 
+func joinModulePath(parts []string) string {
+	segs := make([]string, len(parts))
+	copy(segs, parts)
+	segs[len(segs)-1] += ".mr"
+	return filepath.Join(segs...)
+}
+
 func (l *Loader) resolveImport(curDir string, imp *ast.ImportDecl) (string, string, error) {
-	rel := filepath.Join(append(imp.Path[:len(imp.Path)-1], imp.Path[len(imp.Path)-1]+".mr")...)
+	rel := joinModulePath(imp.Path)
 
 	candidates := []string{
 		filepath.Join(curDir, rel),
@@ -119,7 +126,7 @@ func (l *Loader) resolveImport(curDir string, imp *ast.ImportDecl) (string, stri
 	}
 	if len(imp.Path) > 0 && imp.Path[0] == "std" {
 		if stdEnv := os.Getenv("MARSH_STD"); stdEnv != "" {
-			sub := filepath.Join(append(imp.Path[1:len(imp.Path)-1], imp.Path[len(imp.Path)-1]+".mr")...)
+			sub := joinModulePath(imp.Path[1:])
 			candidates = append([]string{filepath.Join(stdEnv, sub)}, candidates...)
 		}
 		if cwd, err := os.Getwd(); err == nil {

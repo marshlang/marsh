@@ -1,0 +1,54 @@
+pub int Abs(int x) {
+    if x < 0 {
+        return -x;
+    }
+    return x;
+}
+
+pub int Min(int a, int b) {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+pub int Max(int a, int b) {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+pub int Clamp(int value, int min, int max) {
+    if value < min {
+        return min;
+    }
+    if value > max {
+        return max;
+    }
+    return value;
+}
+
+pub int Pow(int baseVal, int exp) {
+    var result = 1;
+    for var i = 0; i < exp; i++ {
+        result *= baseVal;
+    }
+    return result;
+}
+
+pub int Sum(List<int> items) {
+    var total = 0;
+    foreach var n in items {
+        total += n;
+    }
+    return total;
+}
+
+pub int Factorial(int n) {
+    var result = 1;
+    for var i = 2; i <= n; i++ {
+        result *= i;
+    }
+    return result;
+}
