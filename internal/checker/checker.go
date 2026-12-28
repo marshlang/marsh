@@ -586,10 +586,7 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 			c.addError(md.Span, "duplicate method '%s' in class '%s'", md.Name, cls.Name)
 			continue
 		}
-		params := make([]ir.Param, len(md.Params))
-		for i, p := range md.Params {
-			params[i] = ir.Param{Name: p.Name, Type: c.resolveType(p.Type)}
-		}
+		params := c.resolveParams(md.Params)
 		m := &ir.Method{
 			Name:       md.Name,
 			Owner:      cls.Name,
@@ -668,11 +665,28 @@ func (c *Checker) validateClassHierarchy(d *ast.ClassDecl) {
 
 func (c *Checker) resolveFuncHeader(d *ast.FuncDecl) {
 	fn := c.prog.Functions[d.Name]
-	fn.Params = make([]ir.Param, len(d.Params))
-	for i, p := range d.Params {
-		fn.Params[i] = ir.Param{Name: p.Name, Type: c.resolveType(p.Type)}
-	}
+	fn.Params = c.resolveParams(d.Params)
 	fn.ReturnType = c.resolveType(d.ReturnType)
+}
+
+func (c *Checker) resolveParams(astParams []ast.Param) []ir.Param {
+	params := make([]ir.Param, len(astParams))
+	sawDefault := false
+	for i, p := range astParams {
+		pt := c.resolveType(p.Type)
+		var defExpr ir.Expr
+		if p.Default != nil {
+			sawDefault = true
+			defExpr = c.checkExprExpected(p.Default, newScope(nil), pt)
+			if !c.isAssignableExpr(pt, defExpr) {
+				c.addError(p.Default.GetSpan(), "default value for parameter '%s' has type '%s', expected '%s'", p.Name, defExpr.ExprType(), pt)
+			}
+		} else if sawDefault {
+			c.addError(p.Span, "parameter '%s' without default value cannot follow a parameter with a default value", p.Name)
+		}
+		params[i] = ir.Param{Name: p.Name, Type: pt, Default: defExpr}
+	}
+	return params
 }
 
 func (c *Checker) checkClassBody(d *ast.ClassDecl) {
@@ -1276,7 +1290,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			if !c.canAccessModule(fn.Module, fn.Visibility) {
 				c.addError(ex.Span, "function '%s' is private to module '%s'", fn.Name, fn.Module)
 			}
-			typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, paramTypesOf(fn.Params), fn.Name)
+			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, fn.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 			r.Span, r.Type = ex.Span, fn.ReturnType
 			return r
@@ -1343,7 +1357,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			if !c.canAccess(cls.Name, m.Visibility) {
 				c.addError(ex.Span, "method '%s.%s' is not accessible", cls.Name, m.Name)
 			}
-			c.checkArgTypes(ex.Args, args, m.Params, cls.Name+"."+m.Name)
+			r.Args = c.checkCallArgsWithParams(ex.Args, sc, m.Params, cls.Name+"."+m.Name)
 			if mem.Safe {
 				r.Type = ir.NewNullable(m.ReturnType)
 			} else {
@@ -1480,6 +1494,43 @@ func (c *Checker) recordCaptureIfOuter(name string, curScope *scope) {
 		top.seen[name] = true
 		top.captures = append(top.captures, name)
 	}
+}
+
+func (c *Checker) checkCallArgsWithParams(astArgs []ast.Expr, sc *scope, params []ir.Param, callee string) []ir.Expr {
+	minArgs := len(params)
+	for i, p := range params {
+		if p.Default != nil {
+			minArgs = i
+			break
+		}
+	}
+	if len(astArgs) < minArgs || len(astArgs) > len(params) {
+		var span token.Span
+		if len(astArgs) > 0 {
+			span = astArgs[0].GetSpan()
+		}
+		if minArgs == len(params) {
+			c.addError(span, "'%s' expects %d arguments, got %d", callee, len(params), len(astArgs))
+		} else {
+			c.addError(span, "'%s' expects %d to %d arguments, got %d", callee, minArgs, len(params), len(astArgs))
+		}
+		out := make([]ir.Expr, len(astArgs))
+		for i, a := range astArgs {
+			out[i] = c.checkExpr(a, sc)
+		}
+		return out
+	}
+	out := make([]ir.Expr, len(params))
+	for i := 0; i < len(astArgs); i++ {
+		out[i] = c.checkExprExpected(astArgs[i], sc, params[i].Type)
+		if !c.isAssignableExpr(params[i].Type, out[i]) {
+			c.addError(astArgs[i].GetSpan(), "argument %d to '%s': expected '%s', got '%s'", i+1, callee, params[i].Type, out[i].ExprType())
+		}
+	}
+	for i := len(astArgs); i < len(params); i++ {
+		out[i] = params[i].Default
+	}
+	return out
 }
 
 func (c *Checker) checkCallArgsWithExpected(astArgs []ast.Expr, sc *scope, paramTypes []*ir.Type, callee string) []ir.Expr {

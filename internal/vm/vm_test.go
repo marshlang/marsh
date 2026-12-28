@@ -877,3 +877,46 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunDefaultParams(t *testing.T) {
+	src := `
+string Greet(string name, string prefix = "Hello", string suffix = "!") {
+    return $"{prefix}, {name}{suffix}";
+}
+
+class Logger {
+    pub void Log(string msg, bool shout = false) {
+        if shout {
+            println(msg.ToUpper());
+        } else {
+            println(msg);
+        }
+    }
+}
+
+int main() {
+    println(Greet("Marsh"));
+    println(Greet("Marsh", "Hi"));
+    println(Greet("Marsh", "Hey", "?"));
+
+    var log = new Logger();
+    log.Log("quiet");
+    log.Log("loud", true);
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"Hello, Marsh!",
+		"Hi, Marsh!",
+		"Hey, Marsh?",
+		"quiet",
+		"LOUD",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

@@ -188,8 +188,9 @@ type FuncSig struct {
 
 // Param is a typed parameter.
 type Param struct {
-	Name string
-	Type *Type
+	Name    string
+	Type    *Type
+	Default Expr
 }
 
 // Field is a resolved class field.

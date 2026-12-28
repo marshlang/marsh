@@ -518,12 +518,17 @@ func (p *Parser) parseParamList(allowVisibility bool) []ast.Param {
 			if !ok {
 				break
 			}
+			var def ast.Expr
+			if p.match(token.ASSIGN) {
+				def = p.parseExpr()
+			}
 			params = append(params, ast.Param{
 				Span:       span,
 				HasVis:     hasVis,
 				Visibility: vis,
 				Type:       t,
 				Name:       nameTok.Literal,
+				Default:    def,
 			})
 			if !p.match(token.COMMA) {
 				break

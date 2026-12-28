@@ -58,6 +58,7 @@ type Param struct {
 	Visibility Visibility
 	Type       *TypeRef
 	Name       string
+	Default    Expr // optional default argument value
 }
 
 // EnumDecl represents `[@error] [pub|priv|prot] enum Name { A, B }`.
