@@ -159,6 +159,54 @@ func (c *Checker) registerNatives() {
 		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
 		IsNative:   true,
 	}
+
+	// Built-in parsing error enum and conversion primitives.
+	parseErrVariants := []string{"InvalidFormat", "Overflow"}
+	parseErrMap := make(map[string]int, len(parseErrVariants))
+	for i, v := range parseErrVariants {
+		parseErrMap[v] = i
+	}
+	parseErrType := &ir.Type{Kind: ir.TypeErrorEnum, Name: "ParseError", IsError: true}
+	c.prog.Enums["ParseError"] = &ir.Enum{
+		Name:     "ParseError",
+		IsError:  true,
+		Variants: parseErrMap,
+		Order:    parseErrVariants,
+		Type:     parseErrType,
+	}
+
+	c.natives["parseInt"] = &ir.FuncSig{
+		Name:       "parseInt",
+		Params:     []ir.Param{{Name: "s", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.Int, parseErrType),
+		IsNative:   true,
+	}
+	c.natives["parseFloat"] = &ir.FuncSig{
+		Name:       "parseFloat",
+		Params:     []ir.Param{{Name: "s", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.Float, parseErrType),
+		IsNative:   true,
+	}
+
+	// Built-in CLI / environment / process primitives.
+	c.natives["args"] = &ir.FuncSig{
+		Name:       "args",
+		Params:     nil,
+		ReturnType: ir.NewList(ir.String),
+		IsNative:   true,
+	}
+	c.natives["getEnv"] = &ir.FuncSig{
+		Name:       "getEnv",
+		Params:     []ir.Param{{Name: "name", Type: ir.String}},
+		ReturnType: ir.NewNullable(ir.String),
+		IsNative:   true,
+	}
+	c.natives["exit"] = &ir.FuncSig{
+		Name:       "exit",
+		Params:     []ir.Param{{Name: "code", Type: ir.Int}},
+		ReturnType: ir.Void,
+		IsNative:   true,
+	}
 }
 
 func (c *Checker) addError(span token.Span, format string, args ...any) {

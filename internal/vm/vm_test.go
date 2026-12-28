@@ -497,3 +497,105 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunParseAndEnvAndExit(t *testing.T) {
+	t.Setenv("MARSH_TEST_NAME", "Marsh")
+	src := `
+int main() {
+    var n = parseInt(" 42 ") or 0;
+    var bad = parseInt("abc") or err {
+        match err {
+            ParseError.InvalidFormat => println("invalid-int"),
+            ParseError.Overflow => println("overflow-int"),
+        }
+        return 1;
+    };
+    var f = parseFloat("3.5") or 0.0;
+    var a = args();
+    var env = getEnv("MARSH_TEST_NAME");
+    var missing = getEnv("MARSH_DOES_NOT_EXIST_12345");
+    println($"n={n} f={f} args={a.Len()} env={env} missing={missing}");
+    if bad == 0 {
+        return 1;
+    }
+    return 0;
+}
+`
+	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	if len(lexErrs) != 0 {
+		t.Fatalf("lex errors: %v", lexErrs)
+	}
+	file, parseErrs := parser.New("test.mr", tokens).ParseFile()
+	if len(parseErrs) != 0 {
+		t.Fatalf("parse errors: %v", parseErrs)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := New(mod)
+	m.Stdout = &out
+	m.Args = []string{"--flag", "value"}
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	if code != 1 {
+		t.Fatalf("got exit code %d, want 1", code)
+	}
+	if strings.TrimSpace(out.String()) != "invalid-int" {
+		t.Errorf("got stdout %q, want %q", out.String(), "invalid-int")
+	}
+}
+
+func TestRunParseSuccessAndArgsAndExit(t *testing.T) {
+	t.Setenv("MARSH_TEST_NAME", "Marsh")
+	src := `
+int main() {
+    var n = parseInt("42") or 0;
+    var f = parseFloat("2.5") or 0.0;
+    var a = args();
+    var env = getEnv("MARSH_TEST_NAME");
+    println($"n={n} f={f} first={a[0]} len={a.Len()} env={env}");
+    exit(3);
+    println("should-not-run");
+    return 0;
+}
+`
+	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	if len(lexErrs) != 0 {
+		t.Fatalf("lex errors: %v", lexErrs)
+	}
+	file, parseErrs := parser.New("test.mr", tokens).ParseFile()
+	if len(parseErrs) != 0 {
+		t.Fatalf("parse errors: %v", parseErrs)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := New(mod)
+	m.Stdout = &out
+	m.Args = []string{"hello", "world"}
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	if code != 3 {
+		t.Fatalf("got exit code %d, want 3", code)
+	}
+	want := "n=42 f=2.5 first=hello len=2 env=Marsh\n"
+	if out.String() != want {
+		t.Errorf("got stdout %q, want %q", out.String(), want)
+	}
+}

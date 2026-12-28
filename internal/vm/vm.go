@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/marshlang/marsh/internal/bytecode"
@@ -23,6 +24,9 @@ type VM struct {
 	frames []frame
 	Stdout io.Writer
 	Stderr io.Writer
+	Args   []string
+	exited bool
+	exitCode int
 }
 
 // New creates a new VM instance for the given compiled module.
@@ -301,6 +305,9 @@ func (v *VM) Run() (int, error) {
 			if err != nil {
 				return 1, fmt.Errorf("line %d: %w", ins.Line, err)
 			}
+			if v.exited {
+				return v.exitCode, nil
+			}
 			v.push(res)
 
 		case bytecode.OpReturn:
@@ -509,9 +516,52 @@ func (v *VM) callNative(name string, args []bytecode.Value) (bytecode.Value, err
 		}
 		return bytecode.NullValue(), nil
 
+	// Parsing primitives.
+	case "parseInt":
+		n, err := strconv.ParseInt(strings.TrimSpace(args[0].Str), 10, 64)
+		if err != nil {
+			return mapParseError(err), nil
+		}
+		return bytecode.IntValue(n), nil
+	case "parseFloat":
+		f, err := strconv.ParseFloat(strings.TrimSpace(args[0].Str), 64)
+		if err != nil {
+			return mapParseError(err), nil
+		}
+		return bytecode.FloatValue(f), nil
+
+	// CLI / environment / process primitives.
+	case "args":
+		items := make([]bytecode.Value, len(v.Args))
+		for i, a := range v.Args {
+			items[i] = bytecode.StringValue(a)
+		}
+		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: items}}, nil
+	case "getEnv":
+		val, ok := os.LookupEnv(args[0].Str)
+		if !ok {
+			return bytecode.NullValue(), nil
+		}
+		return bytecode.StringValue(val), nil
+	case "exit":
+		code := 0
+		if len(args) > 0 {
+			code = int(args[0].Int)
+		}
+		v.exited = true
+		v.exitCode = code
+		return bytecode.NullValue(), nil
+
 	default:
 		return bytecode.NullValue(), fmt.Errorf("runtime error: unknown native function '%s'", name)
 	}
+}
+
+func mapParseError(err error) bytecode.Value {
+	if errors.Is(err, strconv.ErrRange) {
+		return bytecode.ErrorValue(bytecode.EnumValue("ParseError", "Overflow", 1))
+	}
+	return bytecode.ErrorValue(bytecode.EnumValue("ParseError", "InvalidFormat", 0))
 }
 
 func mapIoError(err error) bytecode.Value {

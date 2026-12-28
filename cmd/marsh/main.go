@@ -66,6 +66,9 @@ func run(args []string, stdout, stderr *os.File) int {
 		machine := vm.New(mod)
 		machine.Stdout = stdout
 		machine.Stderr = stderr
+		if len(args) > 2 {
+			machine.Args = args[2:]
+		}
 		code, err := machine.Run()
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
