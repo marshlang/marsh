@@ -148,12 +148,15 @@ Fixed-width numeric types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`) are deferred 
 
 ## Modules, Files & Imports
 - Source file extension: **`.mr`**.
-- Module paths are derived from file paths (no mandatory package header for single-file scripts).
-- Imports use dotted paths with optional aliases:
+- **One `.mr` file = one module**; module paths are derived from file paths (no mandatory package header for single-file scripts).
+- Imports use C#-style semantics with the **`use`** keyword (and optional alias `as`):
   ```csharp
-  import std.io;
-  import math.vec as vec;
+  use std.io;
+  use std.math;
+  use math.vec as vec;
   ```
+- `pub` declarations are exported from a module; `priv` (the default) stays private to its defining `.mr` file.
+- Standard library modules under `std/` are written in Marsh (`std/*.mr`) wherever possible, with only thin OS/runtime primitives kept native (`std.io`, `std.fs`).
 - Cyclic module imports are **disallowed** to guarantee fast, predictable compilation.
 
 ---
@@ -179,7 +182,7 @@ Lexer → Parser → AST → Typechecker → Typed IR
 
 ## v0.1 Implementation Milestones
 1. **Project setup**: Go module (`go.mod`) and CLI skeleton (`marsh run`, `marsh check`, `marsh disasm`).
-2. **Lexer & Tokens**: keywords (`pub`, `priv`, `prot`, `class`, `interface`, `enum`, `fail`, `or`, `var`, `if`, `else`, `while`, `for`, `return`, `import`, `as`, `new`, `abstract`, `virtual`, `override`), literals, string interpolation, operators (`!`, `?`).
+2. **Lexer & Tokens**: keywords (`pub`, `priv`, `prot`, `class`, `interface`, `enum`, `fail`, `or`, `var`, `if`, `else`, `while`, `for`, `foreach`, `in`, `match`, `return`, `use`, `as`, `new`, `abstract`, `virtual`, `override`), literals, string interpolation, operators (`!`, `?`, `??`, `++`, `--`, `=>`).
 3. **Parser & AST**: declarations, primary constructors, classes, interfaces, enums, `@error enum`, statements, expressions, error handling (`fail`, `?`, `or`).
 4. **Typechecker & Typed IR**: type inference (`var`), visibility checks, single inheritance & interface conformance, nullability, `T!E` error union checks, cycle detection.
 5. **Bytecode Compiler & VM**: stack/register bytecode format, closures/methods/vtable dispatch, explicit error propagation, runtime stack traces.
