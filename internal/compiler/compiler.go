@@ -51,6 +51,9 @@ func Compile(prog *ir.Program) (*bytecode.Module, error) {
 		if cls.Base != nil {
 			ci.BaseName = cls.Base.Name
 		}
+		for _, iface := range cls.Interfaces {
+			ci.Interfaces = append(ci.Interfaces, iface.Name)
+		}
 		for _, f := range cls.Fields {
 			ci.Fields = append(ci.Fields, f.Name)
 		}
@@ -661,6 +664,10 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		}
 	case *ir.Lambda:
 		c.compileLambda(ex)
+	case *ir.IsCheck:
+		c.compileExpr(ex.Expr)
+		nameIdx := c.fn.AddConst(bytecode.StringValue(ex.TypeName))
+		c.fn.Emit(bytecode.OpIsType, nameIdx, 0, line)
 	}
 }
 

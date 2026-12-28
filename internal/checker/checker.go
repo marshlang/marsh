@@ -1097,6 +1097,12 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		out.Span = ex.Span
 		out.Type = c.checkBinaryType(ex.Span, ex.Op, left.ExprType(), right.ExprType())
 		return out
+	case *ast.IsExpr:
+		inner := c.checkExpr(ex.Expr, sc)
+		targetT := c.resolveType(ex.Type)
+		out := &ir.IsCheck{Expr: inner, TypeName: targetT.Name}
+		out.Span, out.Type = ex.Span, ir.Bool
+		return out
 	case *ast.MemberExpr:
 		// Check enum variant access: EnumName.Variant
 		if ident, ok := ex.Object.(*ast.IdentExpr); ok {

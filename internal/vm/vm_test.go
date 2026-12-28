@@ -849,3 +849,31 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunIsTypeCheck(t *testing.T) {
+	src := `
+interface IPet {}
+
+class Animal(pub string Name) {}
+class Dog(string n) : Animal(n), IPet {}
+class Cat(string n) : Animal(n) {}
+
+int main() {
+    Animal a = new Dog("Rex");
+    Animal b = new Cat("Mittens");
+    Animal? c = null;
+
+    println($"aDog={a is Dog} aAnimal={a is Animal} aPet={a is IPet} aCat={a is Cat}");
+    println($"bDog={b is Dog} bCat={b is Cat} cDog={c is Dog}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "aDog=true aAnimal=true aPet=true aCat=false\nbDog=false bCat=true cDog=false\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

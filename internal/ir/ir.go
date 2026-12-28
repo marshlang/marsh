@@ -469,6 +469,12 @@ type Binary struct {
 	Right Expr
 }
 
+type IsCheck struct {
+	baseExpr
+	Expr     Expr
+	TypeName string
+}
+
 type Call struct {
 	baseExpr
 	FuncName  string // non-empty for top-level / native function calls

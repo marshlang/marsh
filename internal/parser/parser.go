@@ -884,10 +884,20 @@ func (p *Parser) parseEquality() ast.Expr {
 
 func (p *Parser) parseComparison() ast.Expr {
 	left := p.parseAdditive()
-	for p.match(token.LT, token.LTE, token.GT, token.GTE) {
-		op := p.peekAt(-1)
-		right := p.parseAdditive()
-		left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	for {
+		if p.match(token.LT, token.LTE, token.GT, token.GTE) {
+			op := p.peekAt(-1)
+			right := p.parseAdditive()
+			left = &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+			continue
+		}
+		if p.match(token.IS) {
+			tok := p.peekAt(-1)
+			t := p.parseTypeRef()
+			left = &ast.IsExpr{Span: tok.Span, Expr: left, Type: t}
+			continue
+		}
+		break
 	}
 	return left
 }

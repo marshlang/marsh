@@ -432,6 +432,16 @@ type BinaryExpr struct {
 func (*BinaryExpr) exprNode()           {}
 func (e *BinaryExpr) GetSpan() token.Span { return e.Span }
 
+// IsExpr represents a runtime type check `expr is TypeName`.
+type IsExpr struct {
+	Span token.Span
+	Expr Expr
+	Type *TypeRef
+}
+
+func (*IsExpr) exprNode()           {}
+func (e *IsExpr) GetSpan() token.Span { return e.Span }
+
 type CallExpr struct {
 	Span   token.Span
 	Callee Expr

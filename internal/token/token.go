@@ -39,6 +39,7 @@ const (
 	FOR
 	FOREACH
 	IN
+	IS
 	MATCH
 	RETURN
 	FAIL
@@ -123,6 +124,7 @@ var typeNames = map[Type]string{
 	FOR:          "for",
 	FOREACH:      "foreach",
 	IN:           "in",
+	IS:           "is",
 	MATCH:        "match",
 	RETURN:       "return",
 	FAIL:         "fail",
@@ -200,6 +202,7 @@ var keywords = map[string]Type{
 	"for":       FOR,
 	"foreach":   FOREACH,
 	"in":        IN,
+	"is":        IS,
 	"match":     MATCH,
 	"return":    RETURN,
 	"fail":      FAIL,

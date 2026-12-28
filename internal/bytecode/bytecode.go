@@ -56,6 +56,7 @@ const (
 	OpReturn
 	OpFail
 	OpPropagate // if top is Err, returns Err from current frame; else continues
+	OpIsType    // pops value, pushes bool whether it matches type name constant A
 )
 
 var opNames = map[OpCode]string{
@@ -100,6 +101,7 @@ var opNames = map[OpCode]string{
 	OpReturn:       "RETURN",
 	OpFail:        "FAIL",
 	OpPropagate:   "PROPAGATE",
+	OpIsType:      "IS_TYPE",
 }
 
 func (op OpCode) String() string {
@@ -269,6 +271,7 @@ func (f *FuncInfo) Emit(op OpCode, a, b, line int) int {
 type ClassInfo struct {
 	Name       string
 	BaseName   string
+	Interfaces []string
 	Fields     []string
 	PrimaryCnt int
 	Methods    map[string]int // method name -> module Functions index

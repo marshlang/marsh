@@ -360,6 +360,11 @@ func (v *VM) Run() (int, error) {
 				v.push(errVal)
 			}
 
+		case bytecode.OpIsType:
+			targetName := fr.fn.Constants[ins.A].Str
+			val := v.pop()
+			v.push(bytecode.BoolValue(v.isInstanceOf(val, targetName)))
+
 		default:
 			return 1, fmt.Errorf("line %d: runtime error: unknown opcode %s", ins.Line, ins.Op)
 		}
@@ -372,6 +377,56 @@ func (v *VM) Run() (int, error) {
 		}
 	}
 	return 0, nil
+}
+
+func (v *VM) isInstanceOf(val bytecode.Value, typeName string) bool {
+	if typeName == "any" {
+		return true
+	}
+	switch val.Kind {
+	case bytecode.ValNull:
+		return false
+	case bytecode.ValInt:
+		return typeName == "int"
+	case bytecode.ValFloat:
+		return typeName == "float"
+	case bytecode.ValBool:
+		return typeName == "bool"
+	case bytecode.ValChar:
+		return typeName == "char"
+	case bytecode.ValString:
+		return typeName == "string"
+	case bytecode.ValList:
+		return typeName == "List"
+	case bytecode.ValMap:
+		return typeName == "Map"
+	case bytecode.ValEnum, bytecode.ValError:
+		return val.Enum.EnumName == typeName
+	case bytecode.ValObject:
+		if val.Obj == nil {
+			return false
+		}
+		cur := val.Obj.ClassName
+		for cur != "" {
+			if cur == typeName {
+				return true
+			}
+			clsIdx, ok := v.mod.ClassIndex[cur]
+			if !ok {
+				return false
+			}
+			cls := v.mod.Classes[clsIdx]
+			for _, iface := range cls.Interfaces {
+				if iface == typeName {
+					return true
+				}
+			}
+			cur = cls.BaseName
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func (v *VM) resolveMethod(className, methodName string) (int, bool) {
