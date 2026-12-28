@@ -182,3 +182,52 @@ int main() {
 		t.Fatalf("expected 3 private-access errors, got %d: %v", len(checkErrs), checkErrs)
 	}
 }
+
+func TestLoadStdCollections(t *testing.T) {
+	dir := t.TempDir()
+	entry := writeTempFile(t, dir, "main.mr", `
+use std.io;
+use std.collections;
+
+int main() {
+    var nums = Range(1, 6);
+    var evens = Where(nums, x => x % 2 == 0);
+    var labels = Select(evens, x => $"#{x}");
+    var sum = Reduce(evens, 0, (acc, x) => acc + x);
+    var rev = Reverse(evens);
+
+    println($"evens={evens.Len()} labels={labels[0]},{labels[1]} sum={sum} rev={rev[0]},{rev[1]}");
+    println($"any={Any(nums, x => x == 3)} all={All(evens, x => x > 0)}");
+    return 0;
+}
+`)
+	repoStd, err := filepath.Abs(filepath.Join("..", "..", "std"))
+	if err != nil {
+		t.Fatalf("abs std: %v", err)
+	}
+	t.Setenv("MARSH_STD", repoStd)
+
+	file, err := Load(entry)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := vm.New(mod)
+	m.Stdout = &out
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	want := "evens=2 labels=#2,#4 sum=6 rev=4,2\nany=true all=true\n"
+	if code != 0 || out.String() != want {
+		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
+	}
+}

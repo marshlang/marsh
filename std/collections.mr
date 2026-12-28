@@ -1,0 +1,59 @@
+pub List<T> Where<T>(List<T> items, Func<T, bool> pred) {
+    List<T> out = [];
+    foreach var item in items {
+        if pred(item) {
+            out.Add(item);
+        }
+    }
+    return out;
+}
+
+pub List<R> Select<T, R>(List<T> items, Func<T, R> mapper) {
+    List<R> out = [];
+    foreach var item in items {
+        out.Add(mapper(item));
+    }
+    return out;
+}
+
+pub bool Any<T>(List<T> items, Func<T, bool> pred) {
+    foreach var item in items {
+        if pred(item) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub bool All<T>(List<T> items, Func<T, bool> pred) {
+    foreach var item in items {
+        if !pred(item) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub R Reduce<T, R>(List<T> items, R initial, Func<R, T, R> reducer) {
+    var acc = initial;
+    foreach var item in items {
+        acc = reducer(acc, item);
+    }
+    return acc;
+}
+
+pub List<int> Range(int start, int end) {
+    List<int> out = [];
+    for var i = start; i < end; i++ {
+        out.Add(i);
+    }
+    return out;
+}
+
+pub List<T> Reverse<T>(List<T> items) {
+    List<T> out = [];
+    for var i = items.Len() - 1; i >= 0; i-- {
+        out.Add(items[i]);
+    }
+    return out;
+}
