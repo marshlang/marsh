@@ -207,6 +207,60 @@ func (c *Checker) registerNatives() {
 		ReturnType: ir.Void,
 		IsNative:   true,
 	}
+
+	// Interactive input.
+	c.natives["readLine"] = &ir.FuncSig{
+		Name:       "readLine",
+		Params:     nil,
+		ReturnType: ir.NewNullable(ir.String),
+		IsNative:   true,
+	}
+
+	// Directory and path helpers (std.fs).
+	c.natives["listDir"] = &ir.FuncSig{
+		Name:       "listDir",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.NewList(ir.String), ioErrType),
+		IsNative:   true,
+	}
+	c.natives["mkdir"] = &ir.FuncSig{
+		Name:       "mkdir",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}},
+		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
+		IsNative:   true,
+	}
+	c.natives["isDir"] = &ir.FuncSig{
+		Name:       "isDir",
+		Params:     []ir.Param{{Name: "path", Type: ir.String}},
+		ReturnType: ir.Bool,
+		IsNative:   true,
+	}
+	c.natives["pathJoin"] = &ir.FuncSig{
+		Name:       "pathJoin",
+		Params:     []ir.Param{{Name: "a", Type: ir.String}, {Name: "b", Type: ir.String}},
+		ReturnType: ir.String,
+		IsNative:   true,
+	}
+
+	// Time and random primitives.
+	c.natives["nowMs"] = &ir.FuncSig{
+		Name:       "nowMs",
+		Params:     nil,
+		ReturnType: ir.Int,
+		IsNative:   true,
+	}
+	c.natives["sleep"] = &ir.FuncSig{
+		Name:       "sleep",
+		Params:     []ir.Param{{Name: "ms", Type: ir.Int}},
+		ReturnType: ir.Void,
+		IsNative:   true,
+	}
+	c.natives["randInt"] = &ir.FuncSig{
+		Name:       "randInt",
+		Params:     []ir.Param{{Name: "min", Type: ir.Int}, {Name: "max", Type: ir.Int}},
+		ReturnType: ir.Int,
+		IsNative:   true,
+	}
 }
 
 func (c *Checker) addError(span token.Span, format string, args ...any) {
@@ -1481,7 +1535,7 @@ func (c *Checker) checkOrExpr(ex *ast.OrExpr, sc *scope, discard bool) ir.Expr {
 	r.Type = inner.ExprType().Val
 	if ex.Fallback != nil {
 		fb := c.checkExpr(ex.Fallback, sc)
-		if !c.isAssignable(r.Type, fb.ExprType()) {
+		if !c.isAssignableExpr(r.Type, fb) {
 			c.addError(ex.Fallback.GetSpan(), "'or' fallback has type '%s', expected '%s'", fb.ExprType(), r.Type)
 		}
 		r.Fallback = fb

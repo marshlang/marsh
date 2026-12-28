@@ -664,3 +664,72 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunInputDirsTimeAndRand(t *testing.T) {
+	base := filepath.ToSlash(t.TempDir())
+	src := `
+import std.io;
+import std.fs;
+
+int main() {
+    var line1 = readLine() ?? "eof";
+    var line2 = readLine() ?? "eof";
+    println($"lines={line1},{line2}");
+
+    var dir = pathJoin("` + base + `", "sub");
+    mkdir(dir) or err {
+        eprintln($"mkdir failed: {err}");
+        return 1;
+    };
+    var file = pathJoin(dir, "a.txt");
+    writeFile(file, "ok") or err {
+        return 1;
+    };
+    var entries = listDir(dir) or [];
+    println($"isDir={isDir(dir)} count={entries.Len()} first={entries[0]}");
+
+    var t0 = nowMs();
+    sleep(1);
+    var t1 = nowMs();
+    var r = randInt(10, 20);
+    println($"timeOk={t1 >= t0} randOk={r >= 10 && r < 20}");
+    return 0;
+}
+`
+	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	if len(lexErrs) != 0 {
+		t.Fatalf("lex errors: %v", lexErrs)
+	}
+	file, parseErrs := parser.New("test.mr", tokens).ParseFile()
+	if len(parseErrs) != 0 {
+		t.Fatalf("parse errors: %v", parseErrs)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	m := New(mod)
+	m.Stdin = strings.NewReader("hello marsh\n")
+	m.Stdout = &out
+	m.Stderr = &errOut
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0 (stderr: %s)", code, errOut.String())
+	}
+	want := strings.Join([]string{
+		"lines=hello marsh,eof",
+		"isDir=true count=1 first=a.txt",
+		"timeOk=true randOk=true",
+	}, "\n") + "\n"
+	if out.String() != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", out.String(), want)
+	}
+}

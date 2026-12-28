@@ -1,12 +1,16 @@
 package vm
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/marshlang/marsh/internal/bytecode"
 )
@@ -19,13 +23,15 @@ type frame struct {
 
 // VM executes compiled Marsh bytecode.
 type VM struct {
-	mod    *bytecode.Module
-	stack  []bytecode.Value
-	frames []frame
-	Stdout io.Writer
-	Stderr io.Writer
-	Args   []string
-	exited bool
+	mod      *bytecode.Module
+	stack    []bytecode.Value
+	frames   []frame
+	Stdin    io.Reader
+	stdinBuf *bufio.Reader
+	Stdout   io.Writer
+	Stderr   io.Writer
+	Args     []string
+	exited   bool
 	exitCode int
 }
 
@@ -33,6 +39,7 @@ type VM struct {
 func New(mod *bytecode.Module) *VM {
 	return &VM{
 		mod:    mod,
+		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
 	}
@@ -551,6 +558,59 @@ func (v *VM) callNative(name string, args []bytecode.Value) (bytecode.Value, err
 		v.exited = true
 		v.exitCode = code
 		return bytecode.NullValue(), nil
+
+	// Interactive input.
+	case "readLine":
+		if v.stdinBuf == nil {
+			r := v.Stdin
+			if r == nil {
+				r = os.Stdin
+			}
+			v.stdinBuf = bufio.NewReader(r)
+		}
+		line, err := v.stdinBuf.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			return bytecode.NullValue(), nil
+		}
+		line = strings.TrimRight(line, "\r\n")
+		return bytecode.StringValue(line), nil
+
+	// Directory and path helpers (std.fs).
+	case "listDir":
+		entries, err := os.ReadDir(args[0].Str)
+		if err != nil {
+			return mapIoError(err), nil
+		}
+		items := make([]bytecode.Value, len(entries))
+		for i, e := range entries {
+			items[i] = bytecode.StringValue(e.Name())
+		}
+		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: items}}, nil
+	case "mkdir":
+		if err := os.MkdirAll(args[0].Str, 0o755); err != nil {
+			return mapIoError(err), nil
+		}
+		return bytecode.NullValue(), nil
+	case "isDir":
+		info, err := os.Stat(args[0].Str)
+		return bytecode.BoolValue(err == nil && info.IsDir()), nil
+	case "pathJoin":
+		return bytecode.StringValue(filepath.ToSlash(filepath.Join(args[0].Str, args[1].Str))), nil
+
+	// Time and random primitives.
+	case "nowMs":
+		return bytecode.IntValue(time.Now().UnixMilli()), nil
+	case "sleep":
+		if args[0].Int > 0 {
+			time.Sleep(time.Duration(args[0].Int) * time.Millisecond)
+		}
+		return bytecode.NullValue(), nil
+	case "randInt":
+		lo, hi := args[0].Int, args[1].Int
+		if hi <= lo {
+			return bytecode.IntValue(lo), nil
+		}
+		return bytecode.IntValue(lo + rand.Int64N(hi-lo)), nil
 
 	default:
 		return bytecode.NullValue(), fmt.Errorf("runtime error: unknown native function '%s'", name)
