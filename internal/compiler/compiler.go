@@ -531,6 +531,14 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.fn.Emit(bytecode.OpGte, 0, 0, line)
 		}
 	case *ir.Call:
+		if ex.Indirect {
+			c.compileExpr(ex.Callee)
+			for _, a := range ex.Args {
+				c.compileExpr(a)
+			}
+			c.fn.Emit(bytecode.OpCallIndirect, len(ex.Args), 0, line)
+			return
+		}
 		if ex.IsNative {
 			argc := len(ex.Args)
 			if ex.Receiver != nil {
@@ -624,7 +632,65 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		for _, j := range endJumps {
 			c.fn.Code[j].A = end
 		}
+	case *ir.Lambda:
+		c.compileLambda(ex)
 	}
+}
+
+func (c *Compiler) compileLambda(ex *ir.Lambda) {
+	line := ex.Span.Line
+	fnIdx := len(c.mod.Functions)
+	lamFi := &bytecode.FuncInfo{
+		Name:  fmt.Sprintf("<lambda#%d>", fnIdx),
+		Arity: len(ex.Params) + len(ex.Captures),
+	}
+	c.mod.Functions = append(c.mod.Functions, lamFi)
+
+	// Save enclosing compiler state.
+	savedFn := c.fn
+	savedLocals := c.locals
+	savedDepth := c.depth
+	savedInMethod := c.inMethod
+	savedLoops := c.loops
+
+	c.fn = lamFi
+	c.locals = nil
+	c.depth = 0
+	c.inMethod = false
+	c.loops = nil
+
+	for _, capName := range ex.Captures {
+		c.addLocal(capName)
+	}
+	for _, p := range ex.Params {
+		c.addLocal(p.Name)
+	}
+	if ex.Expr != nil {
+		c.compileExpr(ex.Expr)
+		lamFi.Emit(bytecode.OpReturn, 0, 0, line)
+	} else if ex.Body != nil {
+		c.compileBlock(ex.Body)
+		lamFi.Emit(bytecode.OpNull, 0, 0, line)
+		lamFi.Emit(bytecode.OpReturn, 0, 0, line)
+	} else {
+		lamFi.Emit(bytecode.OpNull, 0, 0, line)
+		lamFi.Emit(bytecode.OpReturn, 0, 0, line)
+	}
+	lamFi.LocalCount = len(c.locals)
+
+	// Restore enclosing compiler state.
+	c.fn = savedFn
+	c.locals = savedLocals
+	c.depth = savedDepth
+	c.inMethod = savedInMethod
+	c.loops = savedLoops
+
+	// Push captured values onto the enclosing frame's stack, then build the closure.
+	for _, capName := range ex.Captures {
+		slot, _ := c.resolveLocal(capName)
+		c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+	}
+	c.fn.Emit(bytecode.OpMakeClosure, fnIdx, len(ex.Captures), line)
 }
 
 func (c *Compiler) compileIncDec(ex *ir.IncDec) {

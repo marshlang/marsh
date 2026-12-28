@@ -51,6 +51,8 @@ const (
 	OpCall
 	OpCallMethod
 	OpCallNative
+	OpMakeClosure
+	OpCallIndirect
 	OpReturn
 	OpFail
 	OpPropagate // if top is Err, returns Err from current frame; else continues
@@ -90,10 +92,12 @@ var opNames = map[OpCode]string{
 	OpJumpIfFalse: "JUMP_IF_FALSE",
 	OpJumpIfErr:   "JUMP_IF_ERR",
 	OpJumpIfOk:    "JUMP_IF_OK",
-	OpCall:        "CALL",
-	OpCallMethod:  "CALL_METHOD",
-	OpCallNative:  "CALL_NATIVE",
-	OpReturn:      "RETURN",
+	OpCall:         "CALL",
+	OpCallMethod:   "CALL_METHOD",
+	OpCallNative:   "CALL_NATIVE",
+	OpMakeClosure:  "MAKE_CLOSURE",
+	OpCallIndirect: "CALL_INDIRECT",
+	OpReturn:       "RETURN",
 	OpFail:        "FAIL",
 	OpPropagate:   "PROPAGATE",
 }
@@ -120,6 +124,7 @@ const (
 	ValObject
 	ValList
 	ValMap
+	ValClosure
 )
 
 // EnumVal represents a runtime enum or @error enum value.
@@ -140,18 +145,25 @@ type ListVal struct {
 	Items []Value
 }
 
+// ClosureVal represents a first-class function/lambda with captured values.
+type ClosureVal struct {
+	FuncIndex int
+	Captures  []Value
+}
+
 // Value is a tagged runtime value shared between constants and the VM stack.
 type Value struct {
-	Kind   ValueKind
-	Int    int64
-	Float  float64
-	Bool   bool
-	Char   rune
-	Str    string
-	Enum   EnumVal
-	Obj    *ObjectVal
-	List   *ListVal
-	Map    map[string]Value
+	Kind    ValueKind
+	Int     int64
+	Float   float64
+	Bool    bool
+	Char    rune
+	Str     string
+	Enum    EnumVal
+	Obj     *ObjectVal
+	List    *ListVal
+	Map     map[string]Value
+	Closure *ClosureVal
 }
 
 func NullValue() Value                { return Value{Kind: ValNull} }
@@ -217,6 +229,8 @@ func (v Value) String() string {
 			parts = append(parts, fmt.Sprintf("%s: %s", k, val.String()))
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
+	case ValClosure:
+		return fmt.Sprintf("<fn#%d>", v.Closure.FuncIndex)
 	default:
 		return "<unknown>"
 	}

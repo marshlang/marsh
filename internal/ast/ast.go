@@ -506,3 +506,14 @@ type MatchExpr struct {
 
 func (*MatchExpr) exprNode()           {}
 func (e *MatchExpr) GetSpan() token.Span { return e.Span }
+
+// LambdaExpr represents `x => expr`, `(int a, int b) => expr`, or `(x) => { ... }`.
+type LambdaExpr struct {
+	Span   token.Span
+	Params []Param
+	Expr   Expr       // non-nil for expression-bodied lambda
+	Body   *BlockStmt // non-nil for block-bodied lambda
+}
+
+func (*LambdaExpr) exprNode()           {}
+func (e *LambdaExpr) GetSpan() token.Span { return e.Span }

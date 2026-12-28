@@ -26,20 +26,23 @@ const (
 	TypeInterface
 	TypeList
 	TypeMap
+	TypeFunc
 	TypeNullable
 	TypeErrorUnion
 )
 
 // Type is a resolved static type in Typed IR.
 type Type struct {
-	Kind      TypeKind
-	Name      string
-	Elem      *Type // List<Elem>, Nullable Elem
-	Key       *Type // Map<Key, Val>
-	Val       *Type // Map<Key, Val>, ErrorUnion Val!Err
-	Err       *Type // ErrorUnion Val!Err
-	IsError   bool
-	TypeArgs  []*Type
+	Kind     TypeKind
+	Name     string
+	Elem     *Type   // List<Elem>, Nullable Elem
+	Key      *Type   // Map<Key, Val>
+	Val      *Type   // Map<Key, Val>, ErrorUnion Val!Err
+	Err      *Type   // ErrorUnion Val!Err
+	Params   []*Type // Func<Params..., Ret>
+	Ret      *Type   // Func<Params..., Ret>
+	IsError  bool
+	TypeArgs []*Type
 }
 
 // Predefined primitive types.
@@ -63,6 +66,10 @@ func NewMap(key, val *Type) *Type {
 	return &Type{Kind: TypeMap, Name: "Map", Key: key, Val: val}
 }
 
+func NewFunc(params []*Type, ret *Type) *Type {
+	return &Type{Kind: TypeFunc, Name: "Func", Params: params, Ret: ret}
+}
+
 func NewNullable(elem *Type) *Type {
 	if elem.Kind == TypeNullable {
 		return elem
@@ -83,6 +90,13 @@ func (t *Type) String() string {
 		return fmt.Sprintf("List<%s>", t.Elem.String())
 	case TypeMap:
 		return fmt.Sprintf("Map<%s, %s>", t.Key.String(), t.Val.String())
+	case TypeFunc:
+		parts := make([]string, len(t.Params)+1)
+		for i, p := range t.Params {
+			parts[i] = p.String()
+		}
+		parts[len(t.Params)] = t.Ret.String()
+		return fmt.Sprintf("Func<%s>", strings.Join(parts, ", "))
 	case TypeNullable:
 		return t.Elem.String() + "?"
 	case TypeErrorUnion:
@@ -115,6 +129,16 @@ func (t *Type) Equal(other *Type) bool {
 		return t.Elem.Equal(other.Elem)
 	case TypeMap:
 		return t.Key.Equal(other.Key) && t.Val.Equal(other.Val)
+	case TypeFunc:
+		if len(t.Params) != len(other.Params) || !t.Ret.Equal(other.Ret) {
+			return false
+		}
+		for i := range t.Params {
+			if !t.Params[i].Equal(other.Params[i]) {
+				return false
+			}
+		}
+		return true
 	case TypeErrorUnion:
 		return t.Val.Equal(other.Val) && t.Err.Equal(other.Err)
 	case TypeEnum, TypeErrorEnum, TypeClass, TypeInterface:
@@ -447,10 +471,20 @@ type Call struct {
 	baseExpr
 	FuncName  string // non-empty for top-level / native function calls
 	IsNative  bool
+	Indirect  bool   // true when calling a closure/Func value
+	Callee    Expr   // non-nil when Indirect is true
 	Receiver  Expr   // non-nil for method calls
 	Method    string // non-empty for method calls
 	BaseClass string // non-empty for non-virtual base.Method() calls
 	Args      []Expr
+}
+
+type Lambda struct {
+	baseExpr
+	Params   []Param
+	Captures []string
+	Expr     Expr
+	Body     *Block
 }
 
 type New struct {

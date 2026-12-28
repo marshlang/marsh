@@ -45,18 +45,25 @@ func (s *scope) lookup(name string) (*ir.Type, bool) {
 	return nil, false
 }
 
+type captureCtx struct {
+	scope    *scope
+	captures []string
+	seen     map[string]bool
+}
+
 // Checker validates an AST and lowers it into Typed IR.
 type Checker struct {
-	prog       *ir.Program
-	natives    map[string]*ir.FuncSig
-	errors     []Error
-	curModule  string
-	curClass   *ir.Class
-	curRetType *ir.Type
-	loopDepth  int
-	classASTs  map[string]*ast.ClassDecl
-	ifaceASTs  map[string]*ast.InterfaceDecl
-	funcASTs   map[string]*ast.FuncDecl
+	prog         *ir.Program
+	natives      map[string]*ir.FuncSig
+	errors       []Error
+	curModule    string
+	curClass     *ir.Class
+	curRetType   *ir.Type
+	loopDepth    int
+	captureStack []*captureCtx
+	classASTs    map[string]*ast.ClassDecl
+	ifaceASTs    map[string]*ast.InterfaceDecl
+	funcASTs     map[string]*ast.FuncDecl
 }
 
 // New creates a new typechecker instance with built-in stdlib primitives registered.
@@ -438,6 +445,17 @@ func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
 			return ir.Invalid
 		}
 		base = ir.NewMap(c.resolveType(ref.TypeArgs[0]), c.resolveType(ref.TypeArgs[1]))
+	case "Func":
+		if len(ref.TypeArgs) < 1 {
+			c.addError(ref.Span, "Func requires at least 1 type argument (return type)")
+			return ir.Invalid
+		}
+		paramTypes := make([]*ir.Type, len(ref.TypeArgs)-1)
+		for i := 0; i < len(ref.TypeArgs)-1; i++ {
+			paramTypes[i] = c.resolveType(ref.TypeArgs[i])
+		}
+		retType := c.resolveType(ref.TypeArgs[len(ref.TypeArgs)-1])
+		base = ir.NewFunc(paramTypes, retType)
 	default:
 		if cls, ok := c.prog.Classes[ref.Name]; ok {
 			base = cls.Type
@@ -748,15 +766,18 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 	case *ast.VarDeclStmt:
 		var initExpr ir.Expr
 		var t *ir.Type
-		if st.Init != nil {
-			initExpr = c.checkExpr(st.Init, sc)
-		}
 		if st.Type != nil {
 			t = c.resolveType(st.Type)
-			if initExpr != nil && !c.isAssignableExpr(t, initExpr) {
-				c.addError(st.Init.GetSpan(), "cannot assign '%s' to variable '%s' of type '%s'", initExpr.ExprType(), st.Name, t)
+			if st.Init != nil {
+				initExpr = c.checkExprExpected(st.Init, sc, t)
+				if !c.isAssignableExpr(t, initExpr) {
+					c.addError(st.Init.GetSpan(), "cannot assign '%s' to variable '%s' of type '%s'", initExpr.ExprType(), st.Name, t)
+				}
 			}
 		} else {
+			if st.Init != nil {
+				initExpr = c.checkExpr(st.Init, sc)
+			}
 			if initExpr == nil {
 				c.addError(st.Span, "cannot infer type for '%s' without initializer", st.Name)
 				t = ir.Invalid
@@ -861,7 +882,7 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 			}
 			return &ir.Return{Span: st.Span}
 		}
-		val := c.checkExpr(st.Value, sc)
+		val := c.checkExprExpected(st.Value, sc, expected)
 		if expected != nil && !c.isAssignable(expected, val.ExprType()) {
 			c.addError(st.Span, "cannot return '%s', expected '%s'", val.ExprType(), expected)
 		}
@@ -929,6 +950,7 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		return r
 	case *ast.IdentExpr:
 		if t, ok := sc.lookup(ex.Name); ok {
+			c.recordCaptureIfOuter(ex.Name, sc)
 			r := &ir.VarRef{Name: ex.Name}
 			r.Span, r.Type = ex.Span, t
 			return r
@@ -1156,6 +1178,8 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		return c.checkOrExpr(ex, sc, false)
 	case *ast.MatchExpr:
 		return c.checkMatchExpr(ex, sc, false)
+	case *ast.LambdaExpr:
+		return c.checkLambda(ex, sc, nil)
 	default:
 		r := &ir.NullLit{}
 		r.Type = ir.Invalid
@@ -1164,6 +1188,48 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 }
 
 func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
+	// Direct top-level or indirect Func<...> call with expected-type inference for lambdas.
+	if ident, ok := ex.Callee.(*ast.IdentExpr); ok {
+		if t, inScope := sc.lookup(ident.Name); inScope && t.Kind == ir.TypeFunc {
+			c.recordCaptureIfOuter(ident.Name, sc)
+			calleeRef := &ir.VarRef{Name: ident.Name}
+			calleeRef.Span, calleeRef.Type = ident.Span, t
+			typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, t.Params, ident.Name)
+			r := &ir.Call{Indirect: true, Callee: calleeRef, Args: typedArgs}
+			r.Span, r.Type = ex.Span, t.Ret
+			return r
+		}
+		if c.curClass != nil {
+			if m := c.lookupMethodInHierarchy(c.curClass, ident.Name); m != nil {
+				thisExpr := &ir.ThisExpr{}
+				thisExpr.Span, thisExpr.Type = ex.Span, c.curClass.Type
+				typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, paramTypesOf(m.Params), m.Name)
+				r := &ir.Call{Receiver: thisExpr, Method: m.Name, Args: typedArgs}
+				r.Span, r.Type = ex.Span, m.ReturnType
+				return r
+			}
+		}
+		if fn, ok := c.prog.Functions[ident.Name]; ok {
+			if !c.canAccessModule(fn.Module, fn.Visibility) {
+				c.addError(ex.Span, "function '%s' is private to module '%s'", fn.Name, fn.Module)
+			}
+			typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, paramTypesOf(fn.Params), fn.Name)
+			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
+			r.Span, r.Type = ex.Span, fn.ReturnType
+			return r
+		}
+		if nat, ok := c.natives[ident.Name]; ok {
+			typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, paramTypesOf(nat.Params), nat.Name)
+			r := &ir.Call{FuncName: nat.Name, IsNative: true, Args: typedArgs}
+			r.Span, r.Type = ex.Span, nat.ReturnType
+			return r
+		}
+		c.addError(ex.Span, "undefined function '%s'", ident.Name)
+		r := &ir.Call{FuncName: ident.Name}
+		r.Span, r.Type = ex.Span, ir.Invalid
+		return r
+	}
+
 	args := make([]ir.Expr, len(ex.Args))
 	for i, a := range ex.Args {
 		args[i] = c.checkExpr(a, sc)
@@ -1239,44 +1305,137 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		}
 	}
 
-	// Function call: name(args)
-	if ident, ok := ex.Callee.(*ast.IdentExpr); ok {
-		// Implicit `this.Method(args)` inside class methods.
-		if c.curClass != nil {
-			if m := c.lookupMethodInHierarchy(c.curClass, ident.Name); m != nil {
-				thisExpr := &ir.ThisExpr{}
-				thisExpr.Span, thisExpr.Type = ex.Span, c.curClass.Type
-				c.checkArgTypes(ex.Args, args, m.Params, m.Name)
-				r := &ir.Call{Receiver: thisExpr, Method: m.Name, Args: args}
-				r.Span, r.Type = ex.Span, m.ReturnType
-				return r
-			}
-		}
-		if fn, ok := c.prog.Functions[ident.Name]; ok {
-			if !c.canAccessModule(fn.Module, fn.Visibility) {
-				c.addError(ex.Span, "function '%s' is private to module '%s'", fn.Name, fn.Module)
-			}
-			c.checkArgTypes(ex.Args, args, fn.Params, fn.Name)
-			r := &ir.Call{FuncName: fn.Name, Args: args}
-			r.Span, r.Type = ex.Span, fn.ReturnType
-			return r
-		}
-		if nat, ok := c.natives[ident.Name]; ok {
-			c.checkArgTypes(ex.Args, args, nat.Params, nat.Name)
-			r := &ir.Call{FuncName: nat.Name, IsNative: true, Args: args}
-			r.Span, r.Type = ex.Span, nat.ReturnType
-			return r
-		}
-		c.addError(ex.Span, "undefined function '%s'", ident.Name)
-		r := &ir.Call{FuncName: ident.Name, Args: args}
-		r.Span, r.Type = ex.Span, ir.Invalid
-		return r
-	}
-
+	// Expression is not callable if we reach here.
 	c.addError(ex.Span, "expression is not callable")
 	r := &ir.Call{Args: args}
 	r.Span, r.Type = ex.Span, ir.Invalid
 	return r
+}
+
+func (c *Checker) checkExprExpected(e ast.Expr, sc *scope, expected *ir.Type) ir.Expr {
+	if lam, ok := e.(*ast.LambdaExpr); ok {
+		return c.checkLambda(lam, sc, expected)
+	}
+	return c.checkExpr(e, sc)
+}
+
+func (c *Checker) checkLambda(ex *ast.LambdaExpr, sc *scope, expected *ir.Type) ir.Expr {
+	var expParams []*ir.Type
+	var expRet *ir.Type
+	if expected != nil && expected.Kind == ir.TypeFunc {
+		expParams = expected.Params
+		expRet = expected.Ret
+	}
+
+	lamScope := newScope(sc)
+	params := make([]ir.Param, len(ex.Params))
+	paramTypes := make([]*ir.Type, len(ex.Params))
+	for i, p := range ex.Params {
+		var pt *ir.Type
+		if p.Type != nil {
+			pt = c.resolveType(p.Type)
+		} else if i < len(expParams) {
+			pt = expParams[i]
+		} else {
+			c.addError(p.Span, "cannot infer type for lambda parameter '%s'", p.Name)
+			pt = ir.Invalid
+		}
+		params[i] = ir.Param{Name: p.Name, Type: pt}
+		paramTypes[i] = pt
+		lamScope.define(p.Name, pt)
+	}
+
+	ctx := &captureCtx{scope: lamScope, seen: make(map[string]bool)}
+	c.captureStack = append(c.captureStack, ctx)
+
+	savedRet := c.curRetType
+	savedLoop := c.loopDepth
+	c.curRetType = expRet
+	c.loopDepth = 0
+
+	var irExpr ir.Expr
+	var irBody *ir.Block
+	var retType *ir.Type = ir.Void
+
+	if ex.Expr != nil {
+		irExpr = c.checkExprExpected(ex.Expr, lamScope, expRet)
+		retType = irExpr.ExprType()
+	} else if ex.Body != nil {
+		irBody = c.checkBlock(ex.Body, lamScope)
+		if expRet != nil {
+			retType = expRet
+		}
+	}
+
+	c.curRetType = savedRet
+	c.loopDepth = savedLoop
+	c.captureStack = c.captureStack[:len(c.captureStack)-1]
+
+	// Propagate captures to any enclosing lambda if not defined there either.
+	for _, name := range ctx.captures {
+		c.recordCaptureIfOuter(name, sc)
+	}
+
+	out := &ir.Lambda{
+		Params:   params,
+		Captures: ctx.captures,
+		Expr:     irExpr,
+		Body:     irBody,
+	}
+	out.Span = ex.Span
+	out.Type = ir.NewFunc(paramTypes, retType)
+	return out
+}
+
+func (c *Checker) recordCaptureIfOuter(name string, curScope *scope) {
+	if len(c.captureStack) == 0 {
+		return
+	}
+	top := c.captureStack[len(c.captureStack)-1]
+	// Walk from curScope up to top.scope; if found before leaving the lambda, it's local to the lambda.
+	for s := curScope; s != nil; s = s.parent {
+		if _, ok := s.vars[name]; ok {
+			return
+		}
+		if s == top.scope {
+			break
+		}
+	}
+	if !top.seen[name] {
+		top.seen[name] = true
+		top.captures = append(top.captures, name)
+	}
+}
+
+func (c *Checker) checkCallArgsWithExpected(astArgs []ast.Expr, sc *scope, paramTypes []*ir.Type, callee string) []ir.Expr {
+	if len(astArgs) != len(paramTypes) {
+		var span token.Span
+		if len(astArgs) > 0 {
+			span = astArgs[0].GetSpan()
+		}
+		c.addError(span, "'%s' expects %d arguments, got %d", callee, len(paramTypes), len(astArgs))
+		out := make([]ir.Expr, len(astArgs))
+		for i, a := range astArgs {
+			out[i] = c.checkExpr(a, sc)
+		}
+		return out
+	}
+	out := make([]ir.Expr, len(astArgs))
+	for i, a := range astArgs {
+		out[i] = c.checkExprExpected(a, sc, paramTypes[i])
+		if !c.isAssignable(paramTypes[i], out[i].ExprType()) {
+			c.addError(a.GetSpan(), "argument %d to '%s': expected '%s', got '%s'", i+1, callee, paramTypes[i], out[i].ExprType())
+		}
+	}
+	return out
+}
+
+func paramTypesOf(params []ir.Param) []*ir.Type {
+	out := make([]*ir.Type, len(params))
+	for i, p := range params {
+		out[i] = p.Type
+	}
+	return out
 }
 
 func (c *Checker) checkArgTypes(astArgs []ast.Expr, irArgs []ir.Expr, params []ir.Param, callee string) {

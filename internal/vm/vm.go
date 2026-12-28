@@ -317,6 +317,31 @@ func (v *VM) Run() (int, error) {
 			}
 			v.push(res)
 
+		case bytecode.OpMakeClosure:
+			captures := make([]bytecode.Value, ins.B)
+			for i := ins.B - 1; i >= 0; i-- {
+				captures[i] = v.pop()
+			}
+			v.push(bytecode.Value{
+				Kind:    bytecode.ValClosure,
+				Closure: &bytecode.ClosureVal{FuncIndex: ins.A, Captures: captures},
+			})
+
+		case bytecode.OpCallIndirect:
+			args := make([]bytecode.Value, ins.A)
+			for i := ins.A - 1; i >= 0; i-- {
+				args[i] = v.pop()
+			}
+			callee := v.pop()
+			if callee.Kind != bytecode.ValClosure || callee.Closure == nil {
+				return 1, fmt.Errorf("line %d: runtime error: cannot call non-function value %s", ins.Line, callee.String())
+			}
+			fn := v.mod.Functions[callee.Closure.FuncIndex]
+			locals := make([]bytecode.Value, fn.LocalCount)
+			copy(locals, callee.Closure.Captures)
+			copy(locals[len(callee.Closure.Captures):], args)
+			v.frames = append(v.frames, frame{fn: fn, locals: locals})
+
 		case bytecode.OpReturn:
 			ret := v.pop()
 			v.frames = v.frames[:len(v.frames)-1]

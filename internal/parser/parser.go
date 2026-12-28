@@ -1010,11 +1010,19 @@ func (p *Parser) parsePrimary() ast.Expr {
 		p.advance()
 		return &ast.BaseExpr{Span: tok.Span}
 	case token.IDENT:
+		if p.peekAt(1).Type == token.FAT_ARROW {
+			nameTok := p.advance()
+			p.advance() // =>
+			return p.parseLambdaBody(nameTok.Span, []ast.Param{{Span: nameTok.Span, Name: nameTok.Literal}})
+		}
 		p.advance()
 		return &ast.IdentExpr{Span: tok.Span, Name: tok.Literal}
 	case token.INTERP_BEGIN:
 		return p.parseInterpString()
 	case token.LPAREN:
+		if lambda := p.tryParseLambda(); lambda != nil {
+			return lambda
+		}
 		p.advance()
 		expr := p.parseExpr()
 		p.expect(token.RPAREN, "expected ')'")
@@ -1031,6 +1039,54 @@ func (p *Parser) parsePrimary() ast.Expr {
 		p.addError(tok.Span, "unexpected token %s", tok.Type)
 		return nil
 	}
+}
+
+func (p *Parser) tryParseLambda() *ast.LambdaExpr {
+	savePos := p.pos
+	saveErrs := len(p.errors)
+	start := p.advance().Span // (
+
+	var params []ast.Param
+	if p.peek().Type != token.RPAREN {
+		for {
+			pSpan := p.peek().Span
+			if p.peek().Type != token.IDENT {
+				p.pos = savePos
+				p.errors = p.errors[:saveErrs]
+				return nil
+			}
+			// Typed parameter: `Type name`
+			if p.peekAt(1).Type == token.IDENT || p.peekAt(1).Type == token.LT || p.peekAt(1).Type == token.QUESTION || p.peekAt(1).Type == token.BANG {
+				t := p.parseTypeRef()
+				if t == nil || p.peek().Type != token.IDENT {
+					p.pos = savePos
+					p.errors = p.errors[:saveErrs]
+					return nil
+				}
+				nameTok := p.advance()
+				params = append(params, ast.Param{Span: pSpan, Type: t, Name: nameTok.Literal})
+			} else {
+				nameTok := p.advance()
+				params = append(params, ast.Param{Span: pSpan, Name: nameTok.Literal})
+			}
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+	}
+	if !p.match(token.RPAREN) || !p.match(token.FAT_ARROW) {
+		p.pos = savePos
+		p.errors = p.errors[:saveErrs]
+		return nil
+	}
+	return p.parseLambdaBody(start, params)
+}
+
+func (p *Parser) parseLambdaBody(start token.Span, params []ast.Param) *ast.LambdaExpr {
+	if p.peek().Type == token.LBRACE {
+		return &ast.LambdaExpr{Span: start, Params: params, Body: p.parseBlock()}
+	}
+	return &ast.LambdaExpr{Span: start, Params: params, Expr: p.parseExpr()}
 }
 
 func (p *Parser) parseInterpString() *ast.InterpStringExpr {

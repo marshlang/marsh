@@ -733,3 +733,43 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
+
+func TestRunLambdasAndClosures(t *testing.T) {
+	src := `
+List<int> Filter(List<int> items, Func<int, bool> pred) {
+    List<int> result = [];
+    foreach var x in items {
+        if pred(x) {
+            result.Add(x);
+        }
+    }
+    return result;
+}
+
+int main() {
+    Func<int, int> dbl = x => x * 2;
+    Func<int, int, int> add = (int a, int b) => a + b;
+    var factor = 3;
+    Func<int, int> mul = x => x * factor;
+    Func<void> sayHi = () => {
+        println("hi from lambda");
+    };
+
+    sayHi();
+    println($"dbl={dbl(5)} add={add(4, 6)} mul={mul(7)}");
+
+    var threshold = 2;
+    var big = Filter([1, 2, 3, 4, 5], x => x > threshold);
+    println($"big={big.Len()} first={big[0]} last={big[big.Len() - 1]}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "hi from lambda\ndbl=10 add=10 mul=21\nbig=3 first=3 last=5\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}
