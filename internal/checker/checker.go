@@ -461,7 +461,7 @@ func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 		}
 		f := cls.FieldMap[fd.Name]
 		initExpr := c.checkExpr(fd.Init, newScope(nil))
-		if !c.isAssignable(f.Type, initExpr.ExprType()) {
+		if !c.isAssignableExpr(f.Type, initExpr) {
 			c.addError(fd.Init.GetSpan(), "cannot assign '%s' to field '%s' of type '%s'", initExpr.ExprType(), f.Name, f.Type)
 		}
 		f.Init = initExpr
@@ -520,7 +520,7 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		}
 		if st.Type != nil {
 			t = c.resolveType(st.Type)
-			if initExpr != nil && !c.isAssignable(t, initExpr.ExprType()) {
+			if initExpr != nil && !c.isAssignableExpr(t, initExpr) {
 				c.addError(st.Init.GetSpan(), "cannot assign '%s' to variable '%s' of type '%s'", initExpr.ExprType(), st.Name, t)
 			}
 		} else {
@@ -542,7 +542,7 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 	case *ast.AssignStmt:
 		target := c.checkExpr(st.Target, sc)
 		val := c.checkExpr(st.Value, sc)
-		if !c.isAssignable(target.ExprType(), val.ExprType()) && st.Op == token.ASSIGN {
+		if !c.isAssignableExpr(target.ExprType(), val) && st.Op == token.ASSIGN {
 			c.addError(st.Span, "cannot assign '%s' to '%s'", val.ExprType(), target.ExprType())
 		}
 		return &ir.Assign{Span: st.Span, Target: target, Op: st.Op, Value: val}
@@ -1031,6 +1031,20 @@ func (c *Checker) checkBinaryType(span token.Span, op token.Type, l, r *ir.Type)
 	default:
 		return ir.Invalid
 	}
+}
+
+func (c *Checker) isAssignableExpr(target *ir.Type, expr ir.Expr) bool {
+	if target.Kind == ir.TypeList {
+		if l, ok := expr.(*ir.ListLit); ok && len(l.Elements) == 0 {
+			return true
+		}
+	}
+	if target.Kind == ir.TypeMap {
+		if m, ok := expr.(*ir.MapLit); ok && len(m.Entries) == 0 {
+			return true
+		}
+	}
+	return c.isAssignable(target, expr.ExprType())
 }
 
 func (c *Checker) isAssignable(target, value *ir.Type) bool {
