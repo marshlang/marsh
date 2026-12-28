@@ -1,0 +1,48 @@
+import std.io;
+
+@error
+enum CheckoutError {
+    EmptyCart,
+    NotEnoughStock,
+}
+
+interface IReservable {
+    int!CheckoutError Reserve(int requested);
+}
+
+class Inventory(pub int Available) : IReservable {
+    pub int!CheckoutError Reserve(int requested) {
+        if requested == 0 {
+            fail CheckoutError.EmptyCart;
+        }
+        if requested > Available {
+            fail CheckoutError.NotEnoughStock;
+        }
+        Available -= requested;
+        return Available;
+    }
+}
+
+class CheckoutService(priv IReservable inventory) {
+    pub int!CheckoutError Run(int requested) {
+        var remaining = inventory.Reserve(requested)?;
+        println($"Order reserved. Left: {remaining}");
+        return remaining;
+    }
+}
+
+int main() {
+    var service = new CheckoutService(new Inventory(8));
+    var left = service.Run(3) or err {
+        if err == CheckoutError.EmptyCart {
+            eprintln("Add at least one item.");
+        } else {
+            eprintln("Not enough stock.");
+        }
+        return 1;
+    };
+
+    var safeLeft = service.Run(99) or 0;
+    println($"Remaining={left}, Fallback={safeLeft}");
+    return 0;
+}
