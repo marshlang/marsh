@@ -38,7 +38,7 @@ func New(file string, tokens []token.Token) *Parser {
 // ParseFile parses a complete Marsh source file.
 func (p *Parser) ParseFile() (*ast.File, []Error) {
 	file := &ast.File{Path: p.file}
-	for p.peek().Type == token.IMPORT {
+	for p.peek().Type == token.USE {
 		if imp := p.parseImport(); imp != nil {
 			file.Imports = append(file.Imports, imp)
 		}
@@ -123,14 +123,14 @@ func (p *Parser) synchronize() {
 }
 
 func (p *Parser) parseImport() *ast.ImportDecl {
-	start := p.advance().Span // import
-	nameTok, ok := p.expect(token.IDENT, "expected module name after 'import'")
+	start := p.advance().Span // use
+	nameTok, ok := p.expect(token.IDENT, "expected module name after 'use'")
 	if !ok {
 		return nil
 	}
 	path := []string{nameTok.Literal}
 	for p.match(token.DOT) {
-		part, ok := p.expect(token.IDENT, "expected identifier after '.' in import path")
+		part, ok := p.expect(token.IDENT, "expected identifier after '.' in use path")
 		if !ok {
 			return nil
 		}
@@ -144,7 +144,7 @@ func (p *Parser) parseImport() *ast.ImportDecl {
 		}
 		alias = aliasTok.Literal
 	}
-	p.expect(token.SEMICOLON, "expected ';' after import declaration")
+	p.expect(token.SEMICOLON, "expected ';' after use declaration")
 	return &ast.ImportDecl{Span: start, Path: path, Alias: alias}
 }
 

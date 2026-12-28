@@ -92,11 +92,11 @@ func (l *Loader) visit(absPath, displayPath string) error {
 
 	curDir := filepath.Dir(absPath)
 	for _, imp := range file.Imports {
-		if isBuiltinModule(imp.Path) {
-			continue
-		}
 		targetAbs, targetDisplay, err := l.resolveImport(curDir, imp)
 		if err != nil {
+			if isBuiltinModule(imp.Path) {
+				continue
+			}
 			return err
 		}
 		if err := l.visit(targetAbs, targetDisplay); err != nil {
@@ -116,6 +116,18 @@ func (l *Loader) resolveImport(curDir string, imp *ast.ImportDecl) (string, stri
 	candidates := []string{
 		filepath.Join(curDir, rel),
 		filepath.Join(l.rootDir, rel),
+	}
+	if len(imp.Path) > 0 && imp.Path[0] == "std" {
+		if stdEnv := os.Getenv("MARSH_STD"); stdEnv != "" {
+			sub := filepath.Join(append(imp.Path[1:len(imp.Path)-1], imp.Path[len(imp.Path)-1]+".mr")...)
+			candidates = append([]string{filepath.Join(stdEnv, sub)}, candidates...)
+		}
+		if cwd, err := os.Getwd(); err == nil {
+			candidates = append(candidates, filepath.Join(cwd, rel))
+		}
+		if exe, err := os.Executable(); err == nil {
+			candidates = append(candidates, filepath.Join(filepath.Dir(exe), rel))
+		}
 	}
 	for _, cand := range candidates {
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {

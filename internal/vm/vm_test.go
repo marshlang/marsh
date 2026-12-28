@@ -43,7 +43,7 @@ func runSource(t *testing.T, src string) (int, string, string) {
 
 func TestRunDesignCheckoutExample(t *testing.T) {
 	src := `
-import std.io;
+use std.io;
 
 @error
 enum CheckoutError {
@@ -444,8 +444,8 @@ int main() {
 func TestRunStdFs(t *testing.T) {
 	path := filepath.ToSlash(filepath.Join(t.TempDir(), "notes.txt"))
 	src := `
-import std.io;
-import std.fs;
+use std.io;
+use std.fs;
 
 int main() {
     var path = "` + path + `";
@@ -668,8 +668,8 @@ int main() {
 func TestRunInputDirsTimeAndRand(t *testing.T) {
 	base := filepath.ToSlash(t.TempDir())
 	src := `
-import std.io;
-import std.fs;
+use std.io;
+use std.fs;
 
 int main() {
     var line1 = readLine() ?? "eof";

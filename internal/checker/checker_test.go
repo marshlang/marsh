@@ -23,7 +23,7 @@ func checkSource(t *testing.T, src string) []Error {
 
 func TestCheckDesignExample(t *testing.T) {
 	src := `
-import std.io;
+use std.io;
 
 @error
 enum CheckoutError {

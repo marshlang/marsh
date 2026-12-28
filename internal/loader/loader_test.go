@@ -34,8 +34,8 @@ pub class Vec2(pub int X, pub int Y) {
 }
 `)
 	entry := writeTempFile(t, dir, "main.mr", `
-import std.io;
-import math.vec;
+use std.io;
+use math.vec;
 
 int main() {
     var v = new Vec2(3, 4);
@@ -71,11 +71,11 @@ int main() {
 func TestLoadDetectsCycle(t *testing.T) {
 	dir := t.TempDir()
 	writeTempFile(t, dir, "a.mr", `
-import b;
+use b;
 pub int A() { return 1; }
 `)
 	writeTempFile(t, dir, "b.mr", `
-import a;
+use a;
 pub int B() { return 2; }
 `)
 	entry := filepath.Join(dir, "a.mr")
@@ -88,7 +88,7 @@ pub int B() { return 2; }
 func TestLoadMissingModule(t *testing.T) {
 	dir := t.TempDir()
 	entry := writeTempFile(t, dir, "main.mr", `
-import does.not.exist;
+use does.not.exist;
 int main() { return 0; }
 `)
 	_, err := Load(entry)

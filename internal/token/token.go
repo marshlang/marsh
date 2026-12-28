@@ -43,7 +43,7 @@ const (
 	RETURN
 	FAIL
 	OR
-	IMPORT
+	USE
 	AS
 	TRUE
 	FALSE
@@ -126,7 +126,7 @@ var typeNames = map[Type]string{
 	RETURN:       "return",
 	FAIL:         "fail",
 	OR:           "or",
-	IMPORT:       "import",
+	USE:          "use",
 	AS:           "as",
 	TRUE:         "true",
 	FALSE:        "false",
@@ -202,7 +202,7 @@ var keywords = map[string]Type{
 	"return":    RETURN,
 	"fail":      FAIL,
 	"or":        OR,
-	"import":    IMPORT,
+	"use":       USE,
 	"as":        AS,
 	"true":      TRUE,
 	"false":     FALSE,
