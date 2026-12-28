@@ -1,4 +1,4 @@
-# Marsh Language Design (v0.1 Draft)
+# Marsh Language Design (v0.1)
 
 ## Overview
 **Marsh** is a lightweight, statically typed, object-oriented programming language inspired by **C#** ergonomics, designed for:
@@ -112,6 +112,52 @@ int main() {
 
 ---
 
+## Type System (v0.1)
+
+### Primitive Types
+- `int` — 64-bit signed integer (default type for integer literals)
+- `float` — 64-bit IEEE-754 floating-point number (default type for float literals)
+- `bool` — boolean (`true` / `false`)
+- `char` — Unicode code point (single-quoted literal, e.g. `'a'`)
+- `string` — immutable UTF-8 string (double-quoted `"..."` or interpolated `$"..."`)
+- `void` — absence of a return value
+
+Fixed-width numeric types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`) are deferred to v0.2.
+
+### Nullability
+- Types are **non-nullable by default**.
+- Nullable types are written as `T?` (e.g., `string? name = null;`).
+- `T?` is distinct from error unions `T!E`.
+
+### Default Visibility
+- When omitted, the default visibility is **`priv`** for class members (fields, properties, methods) and module-level declarations.
+- Exported APIs must be explicitly marked `pub`; subclass-accessible members use `prot`.
+
+### Collections, Literals & Generics
+- Lists: `List<T>` with literal syntax `[1, 2, 3]`.
+- Maps: `Map<K, V>` with literal syntax `{"a": 1, "b": 2}`.
+- Indexing uses bracket notation (`items[0]`, `map["key"]`).
+- Generics use angle brackets `<T>` on classes, interfaces, and functions (e.g., `class Box<T>`, `T First<T>(List<T> items)`).
+- v0.1 keeps generics simple (no variance annotations or complex constraint hierarchies).
+
+### Value Types (`struct` / `record`)
+- Deferred to **v0.2** to keep the v0.1 compiler and VM compact and fast to deliver.
+- v0.1 supports `class`, `interface`, `enum`, and `@error enum`.
+
+---
+
+## Modules, Files & Imports
+- Source file extension: **`.mr`**.
+- Module paths are derived from file paths (no mandatory package header for single-file scripts).
+- Imports use dotted paths with optional aliases:
+  ```csharp
+  import std.io;
+  import math.vec as vec;
+  ```
+- Cyclic module imports are **disallowed** to guarantee fast, predictable compilation.
+
+---
+
 ## Architecture
 
 Marsh is implemented in **Go** with a shared statically typed frontend and swappable backends:
@@ -131,10 +177,10 @@ Lexer → Parser → AST → Typechecker → Typed IR
 
 ---
 
-## Next Design Decisions
-Before starting implementation, finalize:
-1. Primitive types (`int`, `float`, `bool`, `string`, `void` — bit widths and aliases).
-2. Default visibility when `pub`/`priv`/`prot` is omitted (e.g., `priv` by default).
-3. Collections & literal syntax (`[1, 2, 3]`, maps, generics syntax like `List<T>`).
-4. Module/import syntax and file layout.
-5. `struct` / `record` value types for v0.1 vs v0.2.
+## v0.1 Implementation Milestones
+1. **Project setup**: Go module (`go.mod`) and CLI skeleton (`marsh run`, `marsh check`, `marsh disasm`).
+2. **Lexer & Tokens**: keywords (`pub`, `priv`, `prot`, `class`, `interface`, `enum`, `fail`, `or`, `var`, `if`, `else`, `while`, `for`, `return`, `import`, `as`, `new`, `abstract`, `virtual`, `override`), literals, string interpolation, operators (`!`, `?`).
+3. **Parser & AST**: declarations, primary constructors, classes, interfaces, enums, `@error enum`, statements, expressions, error handling (`fail`, `?`, `or`).
+4. **Typechecker & Typed IR**: type inference (`var`), visibility checks, single inheritance & interface conformance, nullability, `T!E` error union checks, cycle detection.
+5. **Bytecode Compiler & VM**: stack/register bytecode format, closures/methods/vtable dispatch, explicit error propagation, runtime stack traces.
+6. **Minimal Stdlib**: `std.io` (`print`, `println`, `eprintln`), `std.string`, and basic `List<T>` / `Map<K, V>` primitives.
