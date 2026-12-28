@@ -1011,8 +1011,32 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		args[i] = c.checkExpr(a, sc)
 	}
 
-	// Method call: obj.Method(args)
+	// Method call: obj.Method(args) or base.Method(args)
 	if mem, ok := ex.Callee.(*ast.MemberExpr); ok {
+		if _, isBase := mem.Object.(*ast.BaseExpr); isBase {
+			if c.curClass == nil || c.curClass.Base == nil {
+				c.addError(mem.Object.GetSpan(), "'base' can only be used inside a subclass method")
+				r := &ir.Call{Method: mem.Name, Args: args}
+				r.Span, r.Type = ex.Span, ir.Invalid
+				return r
+			}
+			m := c.lookupMethodInHierarchy(c.curClass.Base, mem.Name)
+			if m == nil {
+				c.addError(ex.Span, "base class '%s' has no method '%s'", c.curClass.Base.Name, mem.Name)
+				r := &ir.Call{Method: mem.Name, Args: args}
+				r.Span, r.Type = ex.Span, ir.Invalid
+				return r
+			}
+			if !c.canAccess(m.Owner, m.Visibility) {
+				c.addError(ex.Span, "method '%s.%s' is not accessible", m.Owner, m.Name)
+			}
+			c.checkArgTypes(ex.Args, args, m.Params, m.Owner+"."+m.Name)
+			thisExpr := &ir.ThisExpr{}
+			thisExpr.Span, thisExpr.Type = mem.Object.GetSpan(), c.curClass.Type
+			r := &ir.Call{Receiver: thisExpr, Method: mem.Name, BaseClass: m.Owner, Args: args}
+			r.Span, r.Type = ex.Span, m.ReturnType
+			return r
+		}
 		obj := c.checkExpr(mem.Object, sc)
 		r := &ir.Call{Receiver: obj, Method: mem.Name, Args: args}
 		r.Span = ex.Span
@@ -1145,6 +1169,18 @@ func (c *Checker) checkBinaryType(span token.Span, op token.Type, l, r *ir.Type)
 			c.addError(span, "logical operator '%s' requires bool operands, got '%s' and '%s'", op, l, r)
 		}
 		return ir.Bool
+	case token.COALESCE:
+		if l.Kind == ir.TypeNullable {
+			if !c.isAssignable(l.Elem, r) {
+				c.addError(span, "operator '??' right operand '%s' is not assignable to '%s'", r, l.Elem)
+			}
+			return l.Elem
+		}
+		if l.Kind == ir.TypeNull {
+			return r
+		}
+		c.addError(span, "operator '??' requires a nullable left operand T?, got '%s'", l)
+		return ir.Invalid
 	default:
 		return ir.Invalid
 	}

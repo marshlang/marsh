@@ -78,6 +78,7 @@ const (
 	OR_OP      // ||
 	BANG       // !
 	QUESTION   // ?
+	COALESCE   // ??
 
 	// Delimiters.
 	COLON     // :
@@ -158,6 +159,7 @@ var typeNames = map[Type]string{
 	OR_OP:        "||",
 	BANG:         "!",
 	QUESTION:     "?",
+	COALESCE:     "??",
 	COLON:        ":",
 	SEMICOLON:    ";",
 	COMMA:        ",",

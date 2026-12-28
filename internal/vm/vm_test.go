@@ -599,3 +599,38 @@ int main() {
 		t.Errorf("got stdout %q, want %q", out.String(), want)
 	}
 }
+
+func TestRunCoalesceAndBaseCall(t *testing.T) {
+	src := `
+class Greeter {
+    pub virtual string Greet(string name) {
+        return $"Hello, {name}";
+    }
+}
+
+class ExcitedGreeter : Greeter {
+    pub override string Greet(string name) {
+        return $"{base.Greet(name)}!";
+    }
+}
+
+int main() {
+    string? missing = null;
+    string? present = "Marsh";
+    println(missing ?? "default");
+    println(present ?? "default");
+
+    var g = new ExcitedGreeter();
+    println(g.Greet(present ?? "World"));
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "default\nMarsh\nHello, Marsh!\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

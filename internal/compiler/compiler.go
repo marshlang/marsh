@@ -489,6 +489,17 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.fn.Code[jumpEnd].A = len(c.fn.Code)
 			return
 		}
+		if ex.Op == token.COALESCE {
+			c.compileExpr(ex.Left)
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.fn.Emit(bytecode.OpNull, 0, 0, line)
+			c.fn.Emit(bytecode.OpEq, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+			c.fn.Emit(bytecode.OpPop, 0, 0, line)
+			c.compileExpr(ex.Right)
+			c.fn.Code[jumpEnd].A = len(c.fn.Code)
+			return
+		}
 		c.compileExpr(ex.Left)
 		c.compileExpr(ex.Right)
 		switch ex.Op {
@@ -537,6 +548,11 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.compileExpr(ex.Receiver)
 			for _, a := range ex.Args {
 				c.compileExpr(a)
+			}
+			if ex.BaseClass != "" {
+				fnIdx := c.mod.FuncIndex[ex.BaseClass+"."+ex.Method]
+				c.fn.Emit(bytecode.OpCall, fnIdx, len(ex.Args)+1, line)
+				return
 			}
 			nameIdx := c.fn.AddConst(bytecode.StringValue(ex.Method))
 			c.fn.Emit(bytecode.OpCallMethod, nameIdx, len(ex.Args)+1, line)

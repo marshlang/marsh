@@ -752,7 +752,7 @@ func (p *Parser) parseExpr() ast.Expr {
 }
 
 func (p *Parser) parseOrExpr() ast.Expr {
-	expr := p.parseLogicalOr()
+	expr := p.parseNullCoalesce()
 	if expr == nil {
 		return nil
 	}
@@ -778,6 +778,16 @@ func (p *Parser) parseOrExpr() ast.Expr {
 		}
 	}
 	return expr
+}
+
+func (p *Parser) parseNullCoalesce() ast.Expr {
+	left := p.parseLogicalOr()
+	if p.match(token.COALESCE) {
+		op := p.peekAt(-1)
+		right := p.parseNullCoalesce()
+		return &ast.BinaryExpr{Span: op.Span, Left: left, Op: op.Type, Right: right}
+	}
+	return left
 }
 
 func (p *Parser) parseLogicalOr() ast.Expr {

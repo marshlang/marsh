@@ -425,11 +425,12 @@ type Binary struct {
 
 type Call struct {
 	baseExpr
-	FuncName string // non-empty for top-level / native function calls
-	IsNative bool
-	Receiver Expr   // non-nil for method calls
-	Method   string // non-empty for method calls
-	Args     []Expr
+	FuncName  string // non-empty for top-level / native function calls
+	IsNative  bool
+	Receiver  Expr   // non-nil for method calls
+	Method    string // non-empty for method calls
+	BaseClass string // non-empty for non-virtual base.Method() calls
+	Args      []Expr
 }
 
 type New struct {

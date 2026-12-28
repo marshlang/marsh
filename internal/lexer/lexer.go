@@ -267,6 +267,9 @@ func (l *Lexer) nextToken() token.Token {
 			return token.Token{Type: token.OR_OP, Literal: "||", Span: span}
 		}
 	case '?':
+		if l.match('?') {
+			return token.Token{Type: token.COALESCE, Literal: "??", Span: span}
+		}
 		return token.Token{Type: token.QUESTION, Literal: "?", Span: span}
 	case ':':
 		return token.Token{Type: token.COLON, Literal: ":", Span: span}
