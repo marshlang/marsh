@@ -136,18 +136,22 @@ type Program struct {
 
 // Enum represents a regular or @error enum.
 type Enum struct {
-	Name     string
-	IsError  bool
-	Variants map[string]int // variant name -> ordinal
-	Order    []string
-	Type     *Type
+	Name       string
+	Module     string
+	Visibility int
+	IsError    bool
+	Variants   map[string]int // variant name -> ordinal
+	Order      []string
+	Type       *Type
 }
 
 // Interface represents a resolved interface contract.
 type Interface struct {
-	Name    string
-	Methods map[string]*FuncSig
-	Type    *Type
+	Name       string
+	Module     string
+	Visibility int
+	Methods    map[string]*FuncSig
+	Type       *Type
 }
 
 // FuncSig is a typed function or method signature.
@@ -189,6 +193,8 @@ type Property struct {
 // Class represents a resolved class definition.
 type Class struct {
 	Name       string
+	Module     string
+	Visibility int
 	IsAbstract bool
 	Base       *Class
 	Interfaces []*Interface
@@ -217,6 +223,7 @@ type Method struct {
 // Func represents a resolved top-level function.
 type Func struct {
 	Name       string
+	Module     string
 	Visibility int
 	Params     []Param
 	ReturnType *Type

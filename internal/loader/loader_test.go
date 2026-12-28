@@ -146,3 +146,39 @@ int main() {
 		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
 	}
 }
+
+func TestEnforcePrivateAcrossModules(t *testing.T) {
+	dir := t.TempDir()
+	writeTempFile(t, dir, "secret.mr", `
+int hiddenHelper() {
+    return 42;
+}
+
+class HiddenClass(pub int X) {}
+
+enum HiddenEnum { One }
+
+pub int PublicCaller() {
+    return hiddenHelper();
+}
+`)
+	entry := writeTempFile(t, dir, "main.mr", `
+use secret;
+
+int main() {
+    var a = PublicCaller();
+    var b = hiddenHelper();
+    var c = new HiddenClass(1);
+    var d = HiddenEnum.One;
+    return a + b + c.X;
+}
+`)
+	file, err := Load(entry)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	_, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 3 {
+		t.Fatalf("expected 3 private-access errors, got %d: %v", len(checkErrs), checkErrs)
+	}
+}

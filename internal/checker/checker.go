@@ -50,6 +50,7 @@ type Checker struct {
 	prog       *ir.Program
 	natives    map[string]*ir.FuncSig
 	errors     []Error
+	curModule  string
 	curClass   *ir.Class
 	curRetType *ir.Type
 	loopDepth  int
@@ -122,11 +123,12 @@ func (c *Checker) registerNatives() {
 	}
 	ioErrType := &ir.Type{Kind: ir.TypeErrorEnum, Name: "IoError", IsError: true}
 	c.prog.Enums["IoError"] = &ir.Enum{
-		Name:     "IoError",
-		IsError:  true,
-		Variants: ioErrMap,
-		Order:    ioErrVariants,
-		Type:     ioErrType,
+		Name:       "IoError",
+		Visibility: int(ast.VisPublic),
+		IsError:    true,
+		Variants:   ioErrMap,
+		Order:      ioErrVariants,
+		Type:       ioErrType,
 	}
 
 	c.natives["readFile"] = &ir.FuncSig{
@@ -168,11 +170,12 @@ func (c *Checker) registerNatives() {
 	}
 	parseErrType := &ir.Type{Kind: ir.TypeErrorEnum, Name: "ParseError", IsError: true}
 	c.prog.Enums["ParseError"] = &ir.Enum{
-		Name:     "ParseError",
-		IsError:  true,
-		Variants: parseErrMap,
-		Order:    parseErrVariants,
-		Type:     parseErrType,
+		Name:       "ParseError",
+		Visibility: int(ast.VisPublic),
+		IsError:    true,
+		Variants:   parseErrMap,
+		Order:      parseErrVariants,
+		Type:       parseErrType,
 	}
 
 	c.natives["parseInt"] = &ir.FuncSig{
@@ -341,11 +344,13 @@ func (c *Checker) registerEnum(d *ast.EnumDecl) {
 		variants[v] = i
 	}
 	c.prog.Enums[d.Name] = &ir.Enum{
-		Name:     d.Name,
-		IsError:  d.IsError,
-		Variants: variants,
-		Order:    d.Variants,
-		Type:     &ir.Type{Kind: kind, Name: d.Name, IsError: d.IsError},
+		Name:       d.Name,
+		Module:     d.Span.File,
+		Visibility: int(d.Visibility),
+		IsError:    d.IsError,
+		Variants:   variants,
+		Order:      d.Variants,
+		Type:       &ir.Type{Kind: kind, Name: d.Name, IsError: d.IsError},
 	}
 }
 
@@ -355,9 +360,11 @@ func (c *Checker) registerInterface(d *ast.InterfaceDecl) {
 		return
 	}
 	iface := &ir.Interface{
-		Name:    d.Name,
-		Methods: make(map[string]*ir.FuncSig),
-		Type:    &ir.Type{Kind: ir.TypeInterface, Name: d.Name},
+		Name:       d.Name,
+		Module:     d.Span.File,
+		Visibility: int(d.Visibility),
+		Methods:    make(map[string]*ir.FuncSig),
+		Type:       &ir.Type{Kind: ir.TypeInterface, Name: d.Name},
 	}
 	c.prog.Interfaces[d.Name] = iface
 	c.ifaceASTs[d.Name] = d
@@ -370,6 +377,8 @@ func (c *Checker) registerClass(d *ast.ClassDecl) {
 	}
 	cls := &ir.Class{
 		Name:       d.Name,
+		Module:     d.Span.File,
+		Visibility: int(d.Visibility),
 		IsAbstract: d.IsAbstract,
 		FieldMap:   make(map[string]*ir.Field),
 		PropMap:    make(map[string]*ir.Property),
@@ -388,6 +397,7 @@ func (c *Checker) registerFunc(d *ast.FuncDecl) {
 	}
 	fn := &ir.Func{
 		Name:       d.Name,
+		Module:     d.Span.File,
 		Visibility: int(d.Visibility),
 	}
 	c.prog.Functions[d.Name] = fn
@@ -629,6 +639,7 @@ func (c *Checker) resolveFuncHeader(d *ast.FuncDecl) {
 
 func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 	cls := c.prog.Classes[d.Name]
+	c.curModule = d.Span.File
 	c.curClass = cls
 
 	// Check explicit field initializers.
@@ -708,6 +719,7 @@ func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 
 func (c *Checker) checkFuncBody(d *ast.FuncDecl) {
 	fn := c.prog.Functions[d.Name]
+	c.curModule = d.Span.File
 	c.curClass = nil
 	c.curRetType = fn.ReturnType
 	sc := newScope(nil)
@@ -1023,6 +1035,9 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		if ident, ok := ex.Object.(*ast.IdentExpr); ok {
 			if _, inScope := sc.lookup(ident.Name); !inScope {
 				if en, ok := c.prog.Enums[ident.Name]; ok {
+					if !c.canAccessModule(en.Module, en.Visibility) {
+						c.addError(ex.Span, "enum '%s' is private to module '%s'", en.Name, en.Module)
+					}
 					ord, ok := en.Variants[ex.Name]
 					if !ok {
 						c.addError(ex.Span, "enum '%s' has no variant '%s'", en.Name, ex.Name)
@@ -1076,6 +1091,9 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		}
 		if cls.IsAbstract {
 			c.addError(ex.Span, "cannot instantiate abstract class '%s'", cls.Name)
+		}
+		if !c.canAccessModule(cls.Module, cls.Visibility) {
+			c.addError(ex.Span, "class '%s' is private to module '%s'", cls.Name, cls.Module)
 		}
 		args := make([]ir.Expr, len(ex.Args))
 		for i, a := range ex.Args {
@@ -1235,6 +1253,9 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			}
 		}
 		if fn, ok := c.prog.Functions[ident.Name]; ok {
+			if !c.canAccessModule(fn.Module, fn.Visibility) {
+				c.addError(ex.Span, "function '%s' is private to module '%s'", fn.Name, fn.Module)
+			}
 			c.checkArgTypes(ex.Args, args, fn.Params, fn.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: args}
 			r.Span, r.Type = ex.Span, fn.ReturnType
@@ -1377,6 +1398,13 @@ func (c *Checker) isAssignable(target, value *ir.Type) bool {
 		}
 	}
 	return false
+}
+
+func (c *Checker) canAccessModule(ownerModule string, vis int) bool {
+	if vis == int(ast.VisPublic) {
+		return true
+	}
+	return ownerModule == "" || ownerModule == c.curModule
 }
 
 func (c *Checker) canAccess(owner string, vis int) bool {
