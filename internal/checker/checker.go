@@ -1,0 +1,1105 @@
+package checker
+
+import (
+	"fmt"
+
+	"github.com/marshlang/marsh/internal/ast"
+	"github.com/marshlang/marsh/internal/ir"
+	"github.com/marshlang/marsh/internal/token"
+)
+
+// Error describes a semantic/type error with its source location.
+type Error struct {
+	Span    token.Span
+	Message string
+}
+
+func (e Error) Error() string {
+	return fmt.Sprintf("%s: type error: %s", e.Span, e.Message)
+}
+
+type scope struct {
+	parent *scope
+	vars   map[string]*ir.Type
+}
+
+func newScope(parent *scope) *scope {
+	return &scope{parent: parent, vars: make(map[string]*ir.Type)}
+}
+
+func (s *scope) define(name string, t *ir.Type) bool {
+	if _, exists := s.vars[name]; exists {
+		return false
+	}
+	s.vars[name] = t
+	return true
+}
+
+func (s *scope) lookup(name string) (*ir.Type, bool) {
+	for cur := s; cur != nil; cur = cur.parent {
+		if t, ok := cur.vars[name]; ok {
+			return t, true
+		}
+	}
+	return nil, false
+}
+
+// Checker validates an AST and lowers it into Typed IR.
+type Checker struct {
+	prog       *ir.Program
+	natives    map[string]*ir.FuncSig
+	errors     []Error
+	curClass   *ir.Class
+	curRetType *ir.Type
+	loopDepth  int
+	classASTs  map[string]*ast.ClassDecl
+	ifaceASTs  map[string]*ast.InterfaceDecl
+	funcASTs   map[string]*ast.FuncDecl
+}
+
+// New creates a new typechecker instance with built-in stdlib primitives registered.
+func New() *Checker {
+	c := &Checker{
+		prog: &ir.Program{
+			Enums:      make(map[string]*ir.Enum),
+			Interfaces: make(map[string]*ir.Interface),
+			Classes:    make(map[string]*ir.Class),
+			Functions:  make(map[string]*ir.Func),
+		},
+		natives:   make(map[string]*ir.FuncSig),
+		classASTs: make(map[string]*ast.ClassDecl),
+		ifaceASTs: make(map[string]*ast.InterfaceDecl),
+		funcASTs:  make(map[string]*ast.FuncDecl),
+	}
+	c.registerNatives()
+	return c
+}
+
+func (c *Checker) registerNatives() {
+	c.natives["print"] = &ir.FuncSig{
+		Name:       "print",
+		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
+		ReturnType: ir.Void,
+		IsNative:   true,
+	}
+	c.natives["println"] = &ir.FuncSig{
+		Name:       "println",
+		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
+		ReturnType: ir.Void,
+		IsNative:   true,
+	}
+	c.natives["eprint"] = &ir.FuncSig{
+		Name:       "eprint",
+		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
+		ReturnType: ir.Void,
+		IsNative:   true,
+	}
+	c.natives["eprintln"] = &ir.FuncSig{
+		Name:       "eprintln",
+		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
+		ReturnType: ir.Void,
+		IsNative:   true,
+	}
+	c.natives["toString"] = &ir.FuncSig{
+		Name:       "toString",
+		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
+		ReturnType: ir.String,
+		IsNative:   true,
+	}
+	c.natives["len"] = &ir.FuncSig{
+		Name:       "len",
+		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
+		ReturnType: ir.Int,
+		IsNative:   true,
+	}
+}
+
+func (c *Checker) addError(span token.Span, format string, args ...any) {
+	c.errors = append(c.errors, Error{
+		Span:    span,
+		Message: fmt.Sprintf(format, args...),
+	})
+}
+
+// CheckFile typechecks a parsed file and returns the resulting Typed IR program.
+func (c *Checker) CheckFile(file *ast.File) (*ir.Program, []Error) {
+	// Pass 1: register top-level type and function names.
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.EnumDecl:
+			c.registerEnum(d)
+		case *ast.InterfaceDecl:
+			c.registerInterface(d)
+		case *ast.ClassDecl:
+			c.registerClass(d)
+		case *ast.FuncDecl:
+			c.registerFunc(d)
+		}
+	}
+
+	// Pass 2: resolve interface methods, class hierarchies, fields, and method signatures.
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.InterfaceDecl); ok {
+			c.resolveInterface(d)
+		}
+	}
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.ClassDecl); ok {
+			c.resolveClassHeader(d)
+		}
+	}
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.ClassDecl); ok {
+			c.validateClassHierarchy(d)
+		}
+	}
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.FuncDecl); ok {
+			c.resolveFuncHeader(d)
+		}
+	}
+
+	// Pass 3: typecheck class field initializers, method bodies, and function bodies.
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.ClassDecl); ok {
+			c.checkClassBody(d)
+		}
+	}
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.FuncDecl); ok {
+			c.checkFuncBody(d)
+		}
+	}
+
+	return c.prog, c.errors
+}
+
+func (c *Checker) registerEnum(d *ast.EnumDecl) {
+	if _, exists := c.prog.Enums[d.Name]; exists {
+		c.addError(d.Span, "duplicate enum '%s'", d.Name)
+		return
+	}
+	kind := ir.TypeEnum
+	if d.IsError {
+		kind = ir.TypeErrorEnum
+	}
+	variants := make(map[string]int, len(d.Variants))
+	for i, v := range d.Variants {
+		if _, dup := variants[v]; dup {
+			c.addError(d.Span, "duplicate variant '%s' in enum '%s'", v, d.Name)
+			continue
+		}
+		variants[v] = i
+	}
+	c.prog.Enums[d.Name] = &ir.Enum{
+		Name:     d.Name,
+		IsError:  d.IsError,
+		Variants: variants,
+		Order:    d.Variants,
+		Type:     &ir.Type{Kind: kind, Name: d.Name, IsError: d.IsError},
+	}
+}
+
+func (c *Checker) registerInterface(d *ast.InterfaceDecl) {
+	if _, exists := c.prog.Interfaces[d.Name]; exists {
+		c.addError(d.Span, "duplicate interface '%s'", d.Name)
+		return
+	}
+	iface := &ir.Interface{
+		Name:    d.Name,
+		Methods: make(map[string]*ir.FuncSig),
+		Type:    &ir.Type{Kind: ir.TypeInterface, Name: d.Name},
+	}
+	c.prog.Interfaces[d.Name] = iface
+	c.ifaceASTs[d.Name] = d
+}
+
+func (c *Checker) registerClass(d *ast.ClassDecl) {
+	if _, exists := c.prog.Classes[d.Name]; exists {
+		c.addError(d.Span, "duplicate class '%s'", d.Name)
+		return
+	}
+	cls := &ir.Class{
+		Name:       d.Name,
+		IsAbstract: d.IsAbstract,
+		FieldMap:   make(map[string]*ir.Field),
+		Methods:    make(map[string]*ir.Method),
+		Type:       &ir.Type{Kind: ir.TypeClass, Name: d.Name},
+	}
+	c.prog.Classes[d.Name] = cls
+	c.prog.ClassOrder = append(c.prog.ClassOrder, cls)
+	c.classASTs[d.Name] = d
+}
+
+func (c *Checker) registerFunc(d *ast.FuncDecl) {
+	if _, exists := c.prog.Functions[d.Name]; exists {
+		c.addError(d.Span, "duplicate function '%s'", d.Name)
+		return
+	}
+	fn := &ir.Func{
+		Name:       d.Name,
+		Visibility: int(d.Visibility),
+	}
+	c.prog.Functions[d.Name] = fn
+	c.prog.FuncOrder = append(c.prog.FuncOrder, fn)
+	c.funcASTs[d.Name] = d
+}
+
+func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
+	if ref == nil {
+		return ir.Invalid
+	}
+
+	var base *ir.Type
+	switch ref.Name {
+	case "int":
+		base = ir.Int
+	case "float":
+		base = ir.Float
+	case "bool":
+		base = ir.Bool
+	case "char":
+		base = ir.Char
+	case "string":
+		base = ir.String
+	case "void":
+		base = ir.Void
+	case "any":
+		base = ir.Any
+	case "List":
+		if len(ref.TypeArgs) != 1 {
+			c.addError(ref.Span, "List requires exactly 1 type argument")
+			return ir.Invalid
+		}
+		base = ir.NewList(c.resolveType(ref.TypeArgs[0]))
+	case "Map":
+		if len(ref.TypeArgs) != 2 {
+			c.addError(ref.Span, "Map requires exactly 2 type arguments")
+			return ir.Invalid
+		}
+		base = ir.NewMap(c.resolveType(ref.TypeArgs[0]), c.resolveType(ref.TypeArgs[1]))
+	default:
+		if cls, ok := c.prog.Classes[ref.Name]; ok {
+			base = cls.Type
+		} else if iface, ok := c.prog.Interfaces[ref.Name]; ok {
+			base = iface.Type
+		} else if en, ok := c.prog.Enums[ref.Name]; ok {
+			base = en.Type
+		} else {
+			c.addError(ref.Span, "unknown type '%s'", ref.Name)
+			return ir.Invalid
+		}
+	}
+
+	if ref.Nullable {
+		base = ir.NewNullable(base)
+	}
+	if ref.ErrType != nil {
+		errT := c.resolveType(ref.ErrType)
+		if errT.Kind != ir.TypeErrorEnum && errT.Kind != ir.TypeInvalid {
+			c.addError(ref.ErrType.Span, "error type '%s' must be declared with @error enum", errT)
+		}
+		base = ir.NewErrorUnion(base, errT)
+	}
+	return base
+}
+
+func (c *Checker) resolveInterface(d *ast.InterfaceDecl) {
+	iface := c.prog.Interfaces[d.Name]
+	for _, m := range d.Methods {
+		params := make([]ir.Param, len(m.Params))
+		for i, p := range m.Params {
+			params[i] = ir.Param{Name: p.Name, Type: c.resolveType(p.Type)}
+		}
+		iface.Methods[m.Name] = &ir.FuncSig{
+			Name:       m.Name,
+			Params:     params,
+			ReturnType: c.resolveType(m.ReturnType),
+		}
+	}
+}
+
+func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
+	cls := c.prog.Classes[d.Name]
+
+	// Resolve base class and interfaces.
+	for _, b := range d.Bases {
+		if baseCls, ok := c.prog.Classes[b.Name]; ok {
+			if cls.Base != nil {
+				c.addError(b.Span, "class '%s' cannot inherit from multiple classes", cls.Name)
+				continue
+			}
+			cls.Base = baseCls
+		} else if iface, ok := c.prog.Interfaces[b.Name]; ok {
+			cls.Interfaces = append(cls.Interfaces, iface)
+		} else {
+			c.addError(b.Span, "unknown base type or interface '%s'", b.Name)
+		}
+	}
+
+	// Primary constructor parameters become fields.
+	for _, p := range d.PrimaryParams {
+		vis := int(ast.VisPrivate)
+		if p.HasVis {
+			vis = int(p.Visibility)
+		}
+		f := &ir.Field{
+			Name:       p.Name,
+			Owner:      cls.Name,
+			Type:       c.resolveType(p.Type),
+			Visibility: vis,
+			IsPrimary:  true,
+		}
+		if _, dup := cls.FieldMap[f.Name]; dup {
+			c.addError(p.Span, "duplicate field '%s' in class '%s'", f.Name, cls.Name)
+			continue
+		}
+		cls.Fields = append(cls.Fields, f)
+		cls.FieldMap[f.Name] = f
+		cls.PrimaryCnt++
+	}
+
+	// Explicit fields.
+	for _, fd := range d.Fields {
+		f := &ir.Field{
+			Name:       fd.Name,
+			Owner:      cls.Name,
+			Type:       c.resolveType(fd.Type),
+			Visibility: int(fd.Visibility),
+		}
+		if _, dup := cls.FieldMap[f.Name]; dup {
+			c.addError(fd.Span, "duplicate field '%s' in class '%s'", f.Name, cls.Name)
+			continue
+		}
+		cls.Fields = append(cls.Fields, f)
+		cls.FieldMap[f.Name] = f
+	}
+
+	// Method signatures.
+	for _, md := range d.Methods {
+		if _, dup := cls.Methods[md.Name]; dup {
+			c.addError(md.Span, "duplicate method '%s' in class '%s'", md.Name, cls.Name)
+			continue
+		}
+		params := make([]ir.Param, len(md.Params))
+		for i, p := range md.Params {
+			params[i] = ir.Param{Name: p.Name, Type: c.resolveType(p.Type)}
+		}
+		m := &ir.Method{
+			Name:       md.Name,
+			Owner:      cls.Name,
+			Visibility: int(md.Visibility),
+			IsAbstract: md.IsAbstract,
+			IsVirtual:  md.IsVirtual,
+			IsOverride: md.IsOverride,
+			Params:     params,
+			ReturnType: c.resolveType(md.ReturnType),
+		}
+		cls.Methods[m.Name] = m
+		cls.MethodList = append(cls.MethodList, m)
+	}
+}
+
+func (c *Checker) validateClassHierarchy(d *ast.ClassDecl) {
+	cls := c.prog.Classes[d.Name]
+
+	// Check override validity.
+	for _, m := range cls.MethodList {
+		if m.IsOverride {
+			baseMethod := c.lookupMethodInHierarchy(cls.Base, m.Name)
+			if baseMethod == nil {
+				c.addError(d.Span, "method '%s.%s' marked override, but no base method found", cls.Name, m.Name)
+				continue
+			}
+			if !baseMethod.IsVirtual && !baseMethod.IsAbstract {
+				c.addError(d.Span, "cannot override non-virtual method '%s.%s'", baseMethod.Owner, m.Name)
+			}
+		}
+	}
+
+	// Check interface conformance.
+	for _, iface := range cls.Interfaces {
+		for mName, sig := range iface.Methods {
+			impl := c.lookupMethodInHierarchy(cls, mName)
+			if impl == nil {
+				c.addError(d.Span, "class '%s' does not implement interface method '%s.%s'", cls.Name, iface.Name, mName)
+				continue
+			}
+			if len(impl.Params) != len(sig.Params) {
+				c.addError(d.Span, "method '%s.%s' has %d params, interface '%s' expects %d", cls.Name, mName, len(impl.Params), iface.Name, len(sig.Params))
+				continue
+			}
+			for i := range sig.Params {
+				if !impl.Params[i].Type.Equal(sig.Params[i].Type) {
+					c.addError(d.Span, "method '%s.%s' param %d has type '%s', interface '%s' expects '%s'", cls.Name, mName, i+1, impl.Params[i].Type, iface.Name, sig.Params[i].Type)
+				}
+			}
+			if !impl.ReturnType.Equal(sig.ReturnType) {
+				c.addError(d.Span, "method '%s.%s' returns '%s', interface '%s' expects '%s'", cls.Name, mName, impl.ReturnType, iface.Name, sig.ReturnType)
+			}
+		}
+	}
+}
+
+func (c *Checker) resolveFuncHeader(d *ast.FuncDecl) {
+	fn := c.prog.Functions[d.Name]
+	fn.Params = make([]ir.Param, len(d.Params))
+	for i, p := range d.Params {
+		fn.Params[i] = ir.Param{Name: p.Name, Type: c.resolveType(p.Type)}
+	}
+	fn.ReturnType = c.resolveType(d.ReturnType)
+}
+
+func (c *Checker) checkClassBody(d *ast.ClassDecl) {
+	cls := c.prog.Classes[d.Name]
+	c.curClass = cls
+
+	// Check explicit field initializers.
+	for _, fd := range d.Fields {
+		if fd.Init == nil {
+			continue
+		}
+		f := cls.FieldMap[fd.Name]
+		initExpr := c.checkExpr(fd.Init, newScope(nil))
+		if !c.isAssignable(f.Type, initExpr.ExprType()) {
+			c.addError(fd.Init.GetSpan(), "cannot assign '%s' to field '%s' of type '%s'", initExpr.ExprType(), f.Name, f.Type)
+		}
+		f.Init = initExpr
+	}
+
+	// Check method bodies.
+	for _, md := range d.Methods {
+		if md.Body == nil {
+			continue
+		}
+		m := cls.Methods[md.Name]
+		c.curRetType = m.ReturnType
+		sc := newScope(nil)
+		for _, p := range m.Params {
+			sc.define(p.Name, p.Type)
+		}
+		m.Body = c.checkBlock(md.Body, sc)
+	}
+
+	c.curClass = nil
+	c.curRetType = nil
+}
+
+func (c *Checker) checkFuncBody(d *ast.FuncDecl) {
+	fn := c.prog.Functions[d.Name]
+	c.curClass = nil
+	c.curRetType = fn.ReturnType
+	sc := newScope(nil)
+	for _, p := range fn.Params {
+		sc.define(p.Name, p.Type)
+	}
+	fn.Body = c.checkBlock(d.Body, sc)
+	c.curRetType = nil
+}
+
+func (c *Checker) checkBlock(b *ast.BlockStmt, parent *scope) *ir.Block {
+	sc := newScope(parent)
+	out := &ir.Block{}
+	for _, st := range b.Stmts {
+		if irSt := c.checkStmt(st, sc); irSt != nil {
+			out.Stmts = append(out.Stmts, irSt)
+		}
+	}
+	return out
+}
+
+func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
+	switch st := s.(type) {
+	case *ast.BlockStmt:
+		return c.checkBlock(st, sc)
+	case *ast.VarDeclStmt:
+		var initExpr ir.Expr
+		var t *ir.Type
+		if st.Init != nil {
+			initExpr = c.checkExpr(st.Init, sc)
+		}
+		if st.Type != nil {
+			t = c.resolveType(st.Type)
+			if initExpr != nil && !c.isAssignable(t, initExpr.ExprType()) {
+				c.addError(st.Init.GetSpan(), "cannot assign '%s' to variable '%s' of type '%s'", initExpr.ExprType(), st.Name, t)
+			}
+		} else {
+			if initExpr == nil {
+				c.addError(st.Span, "cannot infer type for '%s' without initializer", st.Name)
+				t = ir.Invalid
+			} else {
+				t = initExpr.ExprType()
+				if t.Kind == ir.TypeNull {
+					c.addError(st.Span, "cannot infer type of '%s' from null", st.Name)
+					t = ir.Invalid
+				}
+			}
+		}
+		if !sc.define(st.Name, t) {
+			c.addError(st.Span, "variable '%s' is already declared in this scope", st.Name)
+		}
+		return &ir.VarDecl{Span: st.Span, Name: st.Name, Type: t, Init: initExpr}
+	case *ast.AssignStmt:
+		target := c.checkExpr(st.Target, sc)
+		val := c.checkExpr(st.Value, sc)
+		if !c.isAssignable(target.ExprType(), val.ExprType()) && st.Op == token.ASSIGN {
+			c.addError(st.Span, "cannot assign '%s' to '%s'", val.ExprType(), target.ExprType())
+		}
+		return &ir.Assign{Span: st.Span, Target: target, Op: st.Op, Value: val}
+	case *ast.ExprStmt:
+		return &ir.ExprStmt{Span: st.Span, Expr: c.checkExpr(st.Expr, sc)}
+	case *ast.IfStmt:
+		cond := c.checkExpr(st.Cond, sc)
+		if cond.ExprType().Kind != ir.TypeBool && cond.ExprType().Kind != ir.TypeInvalid {
+			c.addError(st.Cond.GetSpan(), "if condition must be bool, got '%s'", cond.ExprType())
+		}
+		thenBlk := c.checkBlock(st.Then, sc)
+		var elseSt ir.Stmt
+		if st.Else != nil {
+			elseSt = c.checkStmt(st.Else, sc)
+		}
+		return &ir.If{Span: st.Span, Cond: cond, Then: thenBlk, Else: elseSt}
+	case *ast.WhileStmt:
+		cond := c.checkExpr(st.Cond, sc)
+		if cond.ExprType().Kind != ir.TypeBool && cond.ExprType().Kind != ir.TypeInvalid {
+			c.addError(st.Cond.GetSpan(), "while condition must be bool, got '%s'", cond.ExprType())
+		}
+		c.loopDepth++
+		body := c.checkBlock(st.Body, sc)
+		c.loopDepth--
+		return &ir.While{Span: st.Span, Cond: cond, Body: body}
+	case *ast.ForStmt:
+		forSc := newScope(sc)
+		var init ir.Stmt
+		if st.Init != nil {
+			init = c.checkStmt(st.Init, forSc)
+		}
+		var cond ir.Expr
+		if st.Cond != nil {
+			cond = c.checkExpr(st.Cond, forSc)
+			if cond.ExprType().Kind != ir.TypeBool && cond.ExprType().Kind != ir.TypeInvalid {
+				c.addError(st.Cond.GetSpan(), "for condition must be bool, got '%s'", cond.ExprType())
+			}
+		}
+		var post ir.Stmt
+		if st.Post != nil {
+			post = c.checkStmt(st.Post, forSc)
+		}
+		c.loopDepth++
+		body := c.checkBlock(st.Body, forSc)
+		c.loopDepth--
+		return &ir.For{Span: st.Span, Init: init, Cond: cond, Post: post, Body: body}
+	case *ast.ReturnStmt:
+		expected := c.curRetType
+		if expected != nil && expected.Kind == ir.TypeErrorUnion {
+			expected = expected.Val
+		}
+		if st.Value == nil {
+			if expected != nil && expected.Kind != ir.TypeVoid && expected.Kind != ir.TypeInvalid {
+				c.addError(st.Span, "expected return value of type '%s'", expected)
+			}
+			return &ir.Return{Span: st.Span}
+		}
+		val := c.checkExpr(st.Value, sc)
+		if expected != nil && !c.isAssignable(expected, val.ExprType()) {
+			c.addError(st.Span, "cannot return '%s', expected '%s'", val.ExprType(), expected)
+		}
+		return &ir.Return{Span: st.Span, Value: val}
+	case *ast.FailStmt:
+		if c.curRetType == nil || c.curRetType.Kind != ir.TypeErrorUnion {
+			c.addError(st.Span, "'fail' can only be used in functions returning an error union T!E")
+			return &ir.Fail{Span: st.Span, Value: c.checkExpr(st.Value, sc)}
+		}
+		val := c.checkExpr(st.Value, sc)
+		if !c.isAssignable(c.curRetType.Err, val.ExprType()) {
+			c.addError(st.Span, "cannot fail with '%s', expected error type '%s'", val.ExprType(), c.curRetType.Err)
+		}
+		return &ir.Fail{Span: st.Span, Value: val}
+	case *ast.BreakStmt:
+		if c.loopDepth == 0 {
+			c.addError(st.Span, "'break' outside of loop")
+		}
+		return &ir.Break{Span: st.Span}
+	case *ast.ContinueStmt:
+		if c.loopDepth == 0 {
+			c.addError(st.Span, "'continue' outside of loop")
+		}
+		return &ir.Continue{Span: st.Span}
+	default:
+		return nil
+	}
+}
+
+func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
+	switch ex := e.(type) {
+	case *ast.IntLit:
+		r := &ir.IntLit{Value: ex.Value}
+		r.Span, r.Type = ex.Span, ir.Int
+		return r
+	case *ast.FloatLit:
+		r := &ir.FloatLit{Value: ex.Value}
+		r.Span, r.Type = ex.Span, ir.Float
+		return r
+	case *ast.StringLit:
+		r := &ir.StringLit{Value: ex.Value}
+		r.Span, r.Type = ex.Span, ir.String
+		return r
+	case *ast.CharLit:
+		r := &ir.CharLit{Value: ex.Value}
+		r.Span, r.Type = ex.Span, ir.Char
+		return r
+	case *ast.BoolLit:
+		r := &ir.BoolLit{Value: ex.Value}
+		r.Span, r.Type = ex.Span, ir.Bool
+		return r
+	case *ast.NullLit:
+		r := &ir.NullLit{}
+		r.Span, r.Type = ex.Span, ir.Null
+		return r
+	case *ast.ThisExpr:
+		if c.curClass == nil {
+			c.addError(ex.Span, "'this' cannot be used outside of a class method")
+			r := &ir.ThisExpr{}
+			r.Span, r.Type = ex.Span, ir.Invalid
+			return r
+		}
+		r := &ir.ThisExpr{}
+		r.Span, r.Type = ex.Span, c.curClass.Type
+		return r
+	case *ast.IdentExpr:
+		if t, ok := sc.lookup(ex.Name); ok {
+			r := &ir.VarRef{Name: ex.Name}
+			r.Span, r.Type = ex.Span, t
+			return r
+		}
+		if c.curClass != nil {
+			if f := c.lookupFieldInHierarchy(c.curClass, ex.Name); f != nil {
+				r := &ir.FieldRef{Owner: f.Owner, Name: f.Name}
+				r.Span, r.Type = ex.Span, f.Type
+				return r
+			}
+		}
+		c.addError(ex.Span, "undefined identifier '%s'", ex.Name)
+		r := &ir.VarRef{Name: ex.Name}
+		r.Span, r.Type = ex.Span, ir.Invalid
+		return r
+	case *ast.InterpStringExpr:
+		out := &ir.InterpString{}
+		out.Span, out.Type = ex.Span, ir.String
+		for _, p := range ex.Parts {
+			if p.IsExpr {
+				out.Parts = append(out.Parts, ir.InterpPart{
+					IsExpr: true,
+					Expr:   c.checkExpr(p.Expr, sc),
+				})
+			} else {
+				out.Parts = append(out.Parts, ir.InterpPart{Text: p.Text})
+			}
+		}
+		return out
+	case *ast.ListLit:
+		out := &ir.ListLit{}
+		out.Span = ex.Span
+		var elemT *ir.Type = ir.Any
+		for i, el := range ex.Elements {
+			checked := c.checkExpr(el, sc)
+			out.Elements = append(out.Elements, checked)
+			if i == 0 {
+				elemT = checked.ExprType()
+			}
+		}
+		out.Type = ir.NewList(elemT)
+		return out
+	case *ast.MapLit:
+		out := &ir.MapLit{}
+		out.Span = ex.Span
+		var keyT, valT *ir.Type = ir.Any, ir.Any
+		for i, ent := range ex.Entries {
+			k := c.checkExpr(ent.Key, sc)
+			v := c.checkExpr(ent.Value, sc)
+			out.Entries = append(out.Entries, ir.MapEntry{Key: k, Value: v})
+			if i == 0 {
+				keyT, valT = k.ExprType(), v.ExprType()
+			}
+		}
+		out.Type = ir.NewMap(keyT, valT)
+		return out
+	case *ast.UnaryExpr:
+		inner := c.checkExpr(ex.Expr, sc)
+		out := &ir.Unary{Op: ex.Op, Expr: inner}
+		out.Span = ex.Span
+		switch ex.Op {
+		case token.MINUS:
+			if inner.ExprType().Kind != ir.TypeInt && inner.ExprType().Kind != ir.TypeFloat && inner.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Span, "unary '-' requires int or float, got '%s'", inner.ExprType())
+			}
+			out.Type = inner.ExprType()
+		case token.BANG:
+			if inner.ExprType().Kind != ir.TypeBool && inner.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Span, "unary '!' requires bool, got '%s'", inner.ExprType())
+			}
+			out.Type = ir.Bool
+		}
+		return out
+	case *ast.BinaryExpr:
+		left := c.checkExpr(ex.Left, sc)
+		right := c.checkExpr(ex.Right, sc)
+		out := &ir.Binary{Left: left, Op: ex.Op, Right: right}
+		out.Span = ex.Span
+		out.Type = c.checkBinaryType(ex.Span, ex.Op, left.ExprType(), right.ExprType())
+		return out
+	case *ast.MemberExpr:
+		// Check enum variant access: EnumName.Variant
+		if ident, ok := ex.Object.(*ast.IdentExpr); ok {
+			if _, inScope := sc.lookup(ident.Name); !inScope {
+				if en, ok := c.prog.Enums[ident.Name]; ok {
+					ord, ok := en.Variants[ex.Name]
+					if !ok {
+						c.addError(ex.Span, "enum '%s' has no variant '%s'", en.Name, ex.Name)
+						r := &ir.EnumVariant{EnumName: en.Name, Variant: ex.Name}
+						r.Span, r.Type = ex.Span, ir.Invalid
+						return r
+					}
+					r := &ir.EnumVariant{EnumName: en.Name, Variant: ex.Name, Ordinal: ord}
+					r.Span, r.Type = ex.Span, en.Type
+					return r
+				}
+			}
+		}
+		obj := c.checkExpr(ex.Object, sc)
+		if obj.ExprType().Kind == ir.TypeClass {
+			cls := c.prog.Classes[obj.ExprType().Name]
+			f := c.lookupFieldInHierarchy(cls, ex.Name)
+			if f == nil {
+				c.addError(ex.Span, "class '%s' has no field '%s'", cls.Name, ex.Name)
+				r := &ir.FieldRef{Object: obj, Name: ex.Name}
+				r.Span, r.Type = ex.Span, ir.Invalid
+				return r
+			}
+			if !c.canAccess(cls.Name, f.Visibility) {
+				c.addError(ex.Span, "field '%s.%s' is not accessible", cls.Name, f.Name)
+			}
+			r := &ir.FieldRef{Object: obj, Owner: f.Owner, Name: f.Name}
+			r.Span, r.Type = ex.Span, f.Type
+			return r
+		}
+		c.addError(ex.Span, "cannot access member '%s' on type '%s'", ex.Name, obj.ExprType())
+		r := &ir.FieldRef{Object: obj, Name: ex.Name}
+		r.Span, r.Type = ex.Span, ir.Invalid
+		return r
+	case *ast.CallExpr:
+		return c.checkCall(ex, sc)
+	case *ast.NewExpr:
+		cls, ok := c.prog.Classes[ex.Type.Name]
+		if !ok {
+			c.addError(ex.Span, "unknown class '%s'", ex.Type.Name)
+			r := &ir.New{ClassName: ex.Type.Name}
+			r.Span, r.Type = ex.Span, ir.Invalid
+			return r
+		}
+		if cls.IsAbstract {
+			c.addError(ex.Span, "cannot instantiate abstract class '%s'", cls.Name)
+		}
+		args := make([]ir.Expr, len(ex.Args))
+		for i, a := range ex.Args {
+			args[i] = c.checkExpr(a, sc)
+		}
+		if len(args) != cls.PrimaryCnt {
+			c.addError(ex.Span, "class '%s' constructor expects %d args, got %d", cls.Name, cls.PrimaryCnt, len(args))
+		} else {
+			for i := 0; i < cls.PrimaryCnt; i++ {
+				if !c.isAssignable(cls.Fields[i].Type, args[i].ExprType()) {
+					c.addError(ex.Args[i].GetSpan(), "constructor arg %d for '%s': expected '%s', got '%s'", i+1, cls.Name, cls.Fields[i].Type, args[i].ExprType())
+				}
+			}
+		}
+		r := &ir.New{ClassName: cls.Name, Args: args}
+		r.Span, r.Type = ex.Span, cls.Type
+		return r
+	case *ast.IndexExpr:
+		obj := c.checkExpr(ex.Object, sc)
+		idx := c.checkExpr(ex.Index, sc)
+		r := &ir.Index{Object: obj, Index: idx}
+		r.Span = ex.Span
+		switch obj.ExprType().Kind {
+		case ir.TypeList:
+			if idx.ExprType().Kind != ir.TypeInt && idx.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Index.GetSpan(), "list index must be int, got '%s'", idx.ExprType())
+			}
+			r.Type = obj.ExprType().Elem
+		case ir.TypeMap:
+			if !c.isAssignable(obj.ExprType().Key, idx.ExprType()) {
+				c.addError(ex.Index.GetSpan(), "map key must be '%s', got '%s'", obj.ExprType().Key, idx.ExprType())
+			}
+			r.Type = obj.ExprType().Val
+		case ir.TypeString:
+			r.Type = ir.Char
+		default:
+			c.addError(ex.Span, "cannot index into type '%s'", obj.ExprType())
+			r.Type = ir.Invalid
+		}
+		return r
+	case *ast.PropagateExpr:
+		inner := c.checkExpr(ex.Expr, sc)
+		r := &ir.Propagate{Expr: inner}
+		r.Span = ex.Span
+		if inner.ExprType().Kind != ir.TypeErrorUnion {
+			if inner.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Span, "'?' operator requires error union type T!E, got '%s'", inner.ExprType())
+			}
+			r.Type = ir.Invalid
+			return r
+		}
+		if c.curRetType == nil || c.curRetType.Kind != ir.TypeErrorUnion {
+			c.addError(ex.Span, "'?' can only be used inside a function returning an error union")
+		} else if !c.curRetType.Err.Equal(inner.ExprType().Err) {
+			c.addError(ex.Span, "cannot propagate error '%s' from function returning error '%s'", inner.ExprType().Err, c.curRetType.Err)
+		}
+		r.Type = inner.ExprType().Val
+		return r
+	case *ast.OrExpr:
+		inner := c.checkExpr(ex.Expr, sc)
+		r := &ir.Or{Expr: inner, ErrName: ex.ErrName}
+		r.Span = ex.Span
+		if inner.ExprType().Kind != ir.TypeErrorUnion {
+			if inner.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Span, "'or' requires error union type T!E, got '%s'", inner.ExprType())
+			}
+			r.Type = ir.Invalid
+			return r
+		}
+		r.Type = inner.ExprType().Val
+		if ex.Fallback != nil {
+			fb := c.checkExpr(ex.Fallback, sc)
+			if !c.isAssignable(r.Type, fb.ExprType()) {
+				c.addError(ex.Fallback.GetSpan(), "'or' fallback has type '%s', expected '%s'", fb.ExprType(), r.Type)
+			}
+			r.Fallback = fb
+		} else if ex.Handler != nil {
+			hScope := newScope(sc)
+			hScope.define(ex.ErrName, inner.ExprType().Err)
+			r.Handler = c.checkBlock(ex.Handler, hScope)
+		}
+		return r
+	default:
+		r := &ir.NullLit{}
+		r.Type = ir.Invalid
+		return r
+	}
+}
+
+func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
+	args := make([]ir.Expr, len(ex.Args))
+	for i, a := range ex.Args {
+		args[i] = c.checkExpr(a, sc)
+	}
+
+	// Method call: obj.Method(args)
+	if mem, ok := ex.Callee.(*ast.MemberExpr); ok {
+		obj := c.checkExpr(mem.Object, sc)
+		r := &ir.Call{Receiver: obj, Method: mem.Name, Args: args}
+		r.Span = ex.Span
+		switch obj.ExprType().Kind {
+		case ir.TypeClass:
+			cls := c.prog.Classes[obj.ExprType().Name]
+			m := c.lookupMethodInHierarchy(cls, mem.Name)
+			if m == nil {
+				c.addError(ex.Span, "class '%s' has no method '%s'", cls.Name, mem.Name)
+				r.Type = ir.Invalid
+				return r
+			}
+			if !c.canAccess(cls.Name, m.Visibility) {
+				c.addError(ex.Span, "method '%s.%s' is not accessible", cls.Name, m.Name)
+			}
+			c.checkArgTypes(ex.Args, args, m.Params, cls.Name+"."+m.Name)
+			r.Type = m.ReturnType
+			return r
+		case ir.TypeInterface:
+			iface := c.prog.Interfaces[obj.ExprType().Name]
+			sig, ok := iface.Methods[mem.Name]
+			if !ok {
+				c.addError(ex.Span, "interface '%s' has no method '%s'", iface.Name, mem.Name)
+				r.Type = ir.Invalid
+				return r
+			}
+			c.checkArgTypes(ex.Args, args, sig.Params, iface.Name+"."+sig.Name)
+			r.Type = sig.ReturnType
+			return r
+		default:
+			if obj.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Span, "cannot call method '%s' on type '%s'", mem.Name, obj.ExprType())
+			}
+			r.Type = ir.Invalid
+			return r
+		}
+	}
+
+	// Function call: name(args)
+	if ident, ok := ex.Callee.(*ast.IdentExpr); ok {
+		// Implicit `this.Method(args)` inside class methods.
+		if c.curClass != nil {
+			if m := c.lookupMethodInHierarchy(c.curClass, ident.Name); m != nil {
+				thisExpr := &ir.ThisExpr{}
+				thisExpr.Span, thisExpr.Type = ex.Span, c.curClass.Type
+				c.checkArgTypes(ex.Args, args, m.Params, m.Name)
+				r := &ir.Call{Receiver: thisExpr, Method: m.Name, Args: args}
+				r.Span, r.Type = ex.Span, m.ReturnType
+				return r
+			}
+		}
+		if fn, ok := c.prog.Functions[ident.Name]; ok {
+			c.checkArgTypes(ex.Args, args, fn.Params, fn.Name)
+			r := &ir.Call{FuncName: fn.Name, Args: args}
+			r.Span, r.Type = ex.Span, fn.ReturnType
+			return r
+		}
+		if nat, ok := c.natives[ident.Name]; ok {
+			c.checkArgTypes(ex.Args, args, nat.Params, nat.Name)
+			r := &ir.Call{FuncName: nat.Name, IsNative: true, Args: args}
+			r.Span, r.Type = ex.Span, nat.ReturnType
+			return r
+		}
+		c.addError(ex.Span, "undefined function '%s'", ident.Name)
+		r := &ir.Call{FuncName: ident.Name, Args: args}
+		r.Span, r.Type = ex.Span, ir.Invalid
+		return r
+	}
+
+	c.addError(ex.Span, "expression is not callable")
+	r := &ir.Call{Args: args}
+	r.Span, r.Type = ex.Span, ir.Invalid
+	return r
+}
+
+func (c *Checker) checkArgTypes(astArgs []ast.Expr, irArgs []ir.Expr, params []ir.Param, callee string) {
+	if len(irArgs) != len(params) {
+		var span token.Span
+		if len(astArgs) > 0 {
+			span = astArgs[0].GetSpan()
+		}
+		c.addError(span, "'%s' expects %d arguments, got %d", callee, len(params), len(irArgs))
+		return
+	}
+	for i := range params {
+		if !c.isAssignable(params[i].Type, irArgs[i].ExprType()) {
+			c.addError(astArgs[i].GetSpan(), "argument %d to '%s': expected '%s', got '%s'", i+1, callee, params[i].Type, irArgs[i].ExprType())
+		}
+	}
+}
+
+func (c *Checker) checkBinaryType(span token.Span, op token.Type, l, r *ir.Type) *ir.Type {
+	if l.Kind == ir.TypeInvalid || r.Kind == ir.TypeInvalid {
+		return ir.Invalid
+	}
+	switch op {
+	case token.PLUS:
+		if l.Kind == ir.TypeString || r.Kind == ir.TypeString {
+			return ir.String
+		}
+		if l.Kind == ir.TypeInt && r.Kind == ir.TypeInt {
+			return ir.Int
+		}
+		if (l.Kind == ir.TypeFloat || l.Kind == ir.TypeInt) && (r.Kind == ir.TypeFloat || r.Kind == ir.TypeInt) {
+			return ir.Float
+		}
+		c.addError(span, "operator '+' not supported for '%s' and '%s'", l, r)
+		return ir.Invalid
+	case token.MINUS, token.STAR, token.SLASH, token.PERCENT:
+		if l.Kind == ir.TypeInt && r.Kind == ir.TypeInt {
+			return ir.Int
+		}
+		if (l.Kind == ir.TypeFloat || l.Kind == ir.TypeInt) && (r.Kind == ir.TypeFloat || r.Kind == ir.TypeInt) {
+			return ir.Float
+		}
+		c.addError(span, "arithmetic operator '%s' not supported for '%s' and '%s'", op, l, r)
+		return ir.Invalid
+	case token.EQ, token.NEQ:
+		return ir.Bool
+	case token.LT, token.LTE, token.GT, token.GTE:
+		return ir.Bool
+	case token.AND, token.OR_OP:
+		if l.Kind != ir.TypeBool || r.Kind != ir.TypeBool {
+			c.addError(span, "logical operator '%s' requires bool operands, got '%s' and '%s'", op, l, r)
+		}
+		return ir.Bool
+	default:
+		return ir.Invalid
+	}
+}
+
+func (c *Checker) isAssignable(target, value *ir.Type) bool {
+	if target.Kind == ir.TypeInvalid || value.Kind == ir.TypeInvalid {
+		return true
+	}
+	if target.Kind == ir.TypeAny {
+		return true
+	}
+	if target.Equal(value) {
+		return true
+	}
+	if target.Kind == ir.TypeNullable {
+		if value.Kind == ir.TypeNull {
+			return true
+		}
+		return c.isAssignable(target.Elem, value)
+	}
+	// Subtype polymorphism: class -> base class or implemented interface.
+	if value.Kind == ir.TypeClass {
+		cls := c.prog.Classes[value.Name]
+		if target.Kind == ir.TypeClass {
+			for cur := cls.Base; cur != nil; cur = cur.Base {
+				if cur.Name == target.Name {
+					return true
+				}
+			}
+		}
+		if target.Kind == ir.TypeInterface {
+			for cur := cls; cur != nil; cur = cur.Base {
+				for _, iface := range cur.Interfaces {
+					if iface.Name == target.Name {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *Checker) canAccess(owner string, vis int) bool {
+	if vis == int(ast.VisPublic) {
+		return true
+	}
+	if c.curClass == nil {
+		return false
+	}
+	if c.curClass.Name == owner {
+		return true
+	}
+	if vis == int(ast.VisProtected) {
+		for cur := c.curClass.Base; cur != nil; cur = cur.Base {
+			if cur.Name == owner {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Checker) lookupFieldInHierarchy(cls *ir.Class, name string) *ir.Field {
+	for cur := cls; cur != nil; cur = cur.Base {
+		if f, ok := cur.FieldMap[name]; ok {
+			return f
+		}
+	}
+	return nil
+}
+
+func (c *Checker) lookupMethodInHierarchy(cls *ir.Class, name string) *ir.Method {
+	for cur := cls; cur != nil; cur = cur.Base {
+		if m, ok := cur.Methods[name]; ok {
+			return m
+		}
+	}
+	return nil
+}

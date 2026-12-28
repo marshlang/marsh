@@ -1,0 +1,441 @@
+package ir
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/marshlang/marsh/internal/token"
+)
+
+// TypeKind identifies the category of a resolved Marsh type.
+type TypeKind int
+
+const (
+	TypeInvalid TypeKind = iota
+	TypeVoid
+	TypeInt
+	TypeFloat
+	TypeBool
+	TypeChar
+	TypeString
+	TypeNull
+	TypeAny
+	TypeEnum
+	TypeErrorEnum
+	TypeClass
+	TypeInterface
+	TypeList
+	TypeMap
+	TypeNullable
+	TypeErrorUnion
+)
+
+// Type is a resolved static type in Typed IR.
+type Type struct {
+	Kind      TypeKind
+	Name      string
+	Elem      *Type // List<Elem>, Nullable Elem
+	Key       *Type // Map<Key, Val>
+	Val       *Type // Map<Key, Val>, ErrorUnion Val!Err
+	Err       *Type // ErrorUnion Val!Err
+	IsError   bool
+	TypeArgs  []*Type
+}
+
+// Predefined primitive types.
+var (
+	Invalid = &Type{Kind: TypeInvalid, Name: "<invalid>"}
+	Void    = &Type{Kind: TypeVoid, Name: "void"}
+	Int     = &Type{Kind: TypeInt, Name: "int"}
+	Float   = &Type{Kind: TypeFloat, Name: "float"}
+	Bool    = &Type{Kind: TypeBool, Name: "bool"}
+	Char    = &Type{Kind: TypeChar, Name: "char"}
+	String  = &Type{Kind: TypeString, Name: "string"}
+	Null    = &Type{Kind: TypeNull, Name: "null"}
+	Any     = &Type{Kind: TypeAny, Name: "any"}
+)
+
+func NewList(elem *Type) *Type {
+	return &Type{Kind: TypeList, Name: "List", Elem: elem}
+}
+
+func NewMap(key, val *Type) *Type {
+	return &Type{Kind: TypeMap, Name: "Map", Key: key, Val: val}
+}
+
+func NewNullable(elem *Type) *Type {
+	if elem.Kind == TypeNullable {
+		return elem
+	}
+	return &Type{Kind: TypeNullable, Name: elem.Name + "?", Elem: elem}
+}
+
+func NewErrorUnion(val, err *Type) *Type {
+	return &Type{Kind: TypeErrorUnion, Name: val.String() + "!" + err.String(), Val: val, Err: err}
+}
+
+func (t *Type) String() string {
+	if t == nil {
+		return "<nil>"
+	}
+	switch t.Kind {
+	case TypeList:
+		return fmt.Sprintf("List<%s>", t.Elem.String())
+	case TypeMap:
+		return fmt.Sprintf("Map<%s, %s>", t.Key.String(), t.Val.String())
+	case TypeNullable:
+		return t.Elem.String() + "?"
+	case TypeErrorUnion:
+		return t.Val.String() + "!" + t.Err.String()
+	default:
+		if len(t.TypeArgs) > 0 {
+			args := make([]string, len(t.TypeArgs))
+			for i, a := range t.TypeArgs {
+				args[i] = a.String()
+			}
+			return fmt.Sprintf("%s<%s>", t.Name, strings.Join(args, ", "))
+		}
+		return t.Name
+	}
+}
+
+// Equal reports whether two types are identical.
+func (t *Type) Equal(other *Type) bool {
+	if t == other {
+		return true
+	}
+	if t == nil || other == nil {
+		return false
+	}
+	if t.Kind != other.Kind {
+		return false
+	}
+	switch t.Kind {
+	case TypeList, TypeNullable:
+		return t.Elem.Equal(other.Elem)
+	case TypeMap:
+		return t.Key.Equal(other.Key) && t.Val.Equal(other.Val)
+	case TypeErrorUnion:
+		return t.Val.Equal(other.Val) && t.Err.Equal(other.Err)
+	case TypeEnum, TypeErrorEnum, TypeClass, TypeInterface:
+		return t.Name == other.Name
+	default:
+		return true
+	}
+}
+
+// Program is the root of the Typed IR consumed by backends (Bytecode VM, future NativeAOT).
+type Program struct {
+	Enums      map[string]*Enum
+	Interfaces map[string]*Interface
+	Classes    map[string]*Class
+	Functions  map[string]*Func
+	FuncOrder  []*Func
+	ClassOrder []*Class
+}
+
+// Enum represents a regular or @error enum.
+type Enum struct {
+	Name     string
+	IsError  bool
+	Variants map[string]int // variant name -> ordinal
+	Order    []string
+	Type     *Type
+}
+
+// Interface represents a resolved interface contract.
+type Interface struct {
+	Name    string
+	Methods map[string]*FuncSig
+	Type    *Type
+}
+
+// FuncSig is a typed function or method signature.
+type FuncSig struct {
+	Name       string
+	Params     []Param
+	ReturnType *Type
+	IsNative   bool
+}
+
+// Param is a typed parameter.
+type Param struct {
+	Name string
+	Type *Type
+}
+
+// Field is a resolved class field.
+type Field struct {
+	Name       string
+	Owner      string
+	Type       *Type
+	Visibility int // 0=priv, 1=prot, 2=pub
+	Init       Expr
+	IsPrimary  bool
+}
+
+// Class represents a resolved class definition.
+type Class struct {
+	Name       string
+	IsAbstract bool
+	Base       *Class
+	Interfaces []*Interface
+	Fields     []*Field
+	FieldMap   map[string]*Field
+	PrimaryCnt int
+	Methods    map[string]*Method
+	MethodList []*Method
+	Type       *Type
+}
+
+// Method represents a resolved class method.
+type Method struct {
+	Name       string
+	Owner      string
+	Visibility int // 0=priv, 1=prot, 2=pub
+	IsAbstract bool
+	IsVirtual  bool
+	IsOverride bool
+	Params     []Param
+	ReturnType *Type
+	Body       *Block
+}
+
+// Func represents a resolved top-level function.
+type Func struct {
+	Name       string
+	Visibility int
+	Params     []Param
+	ReturnType *Type
+	Body       *Block
+}
+
+// Stmt is implemented by all Typed IR statements.
+type Stmt interface {
+	irStmt()
+}
+
+type Block struct {
+	Stmts []Stmt
+}
+
+func (*Block) irStmt() {}
+
+type VarDecl struct {
+	Span token.Span
+	Name string
+	Type *Type
+	Init Expr
+}
+
+func (*VarDecl) irStmt() {}
+
+type Assign struct {
+	Span   token.Span
+	Target Expr
+	Op     token.Type
+	Value  Expr
+}
+
+func (*Assign) irStmt() {}
+
+type ExprStmt struct {
+	Span token.Span
+	Expr Expr
+}
+
+func (*ExprStmt) irStmt() {}
+
+type If struct {
+	Span token.Span
+	Cond Expr
+	Then *Block
+	Else Stmt
+}
+
+func (*If) irStmt() {}
+
+type While struct {
+	Span token.Span
+	Cond Expr
+	Body *Block
+}
+
+func (*While) irStmt() {}
+
+type For struct {
+	Span token.Span
+	Init Stmt
+	Cond Expr
+	Post Stmt
+	Body *Block
+}
+
+func (*For) irStmt() {}
+
+type Return struct {
+	Span  token.Span
+	Value Expr
+}
+
+func (*Return) irStmt() {}
+
+type Fail struct {
+	Span  token.Span
+	Value Expr
+}
+
+func (*Fail) irStmt() {}
+
+type Break struct {
+	Span token.Span
+}
+
+func (*Break) irStmt() {}
+
+type Continue struct {
+	Span token.Span
+}
+
+func (*Continue) irStmt() {}
+
+// Expr is implemented by all Typed IR expressions.
+type Expr interface {
+	irExpr()
+	ExprType() *Type
+	GetSpan() token.Span
+}
+
+type baseExpr struct {
+	Span token.Span
+	Type *Type
+}
+
+func (b *baseExpr) ExprType() *Type     { return b.Type }
+func (b *baseExpr) GetSpan() token.Span { return b.Span }
+func (*baseExpr) irExpr()               {}
+
+type IntLit struct {
+	baseExpr
+	Value int64
+}
+
+type FloatLit struct {
+	baseExpr
+	Value float64
+}
+
+type StringLit struct {
+	baseExpr
+	Value string
+}
+
+type CharLit struct {
+	baseExpr
+	Value rune
+}
+
+type BoolLit struct {
+	baseExpr
+	Value bool
+}
+
+type NullLit struct {
+	baseExpr
+}
+
+type ThisExpr struct {
+	baseExpr
+}
+
+type VarRef struct {
+	baseExpr
+	Name string
+}
+
+type FieldRef struct {
+	baseExpr
+	Object Expr // nil means implicit `this`
+	Owner  string
+	Name   string
+}
+
+type EnumVariant struct {
+	baseExpr
+	EnumName string
+	Variant  string
+	Ordinal  int
+}
+
+type InterpPart struct {
+	IsExpr bool
+	Text   string
+	Expr   Expr
+}
+
+type InterpString struct {
+	baseExpr
+	Parts []InterpPart
+}
+
+type ListLit struct {
+	baseExpr
+	Elements []Expr
+}
+
+type MapEntry struct {
+	Key   Expr
+	Value Expr
+}
+
+type MapLit struct {
+	baseExpr
+	Entries []MapEntry
+}
+
+type Unary struct {
+	baseExpr
+	Op   token.Type
+	Expr Expr
+}
+
+type Binary struct {
+	baseExpr
+	Left  Expr
+	Op    token.Type
+	Right Expr
+}
+
+type Call struct {
+	baseExpr
+	FuncName string // non-empty for top-level / native function calls
+	IsNative bool
+	Receiver Expr   // non-nil for method calls
+	Method   string // non-empty for method calls
+	Args     []Expr
+}
+
+type New struct {
+	baseExpr
+	ClassName string
+	Args      []Expr
+}
+
+type Index struct {
+	baseExpr
+	Object Expr
+	Index  Expr
+}
+
+type Propagate struct {
+	baseExpr
+	Expr Expr
+}
+
+type Or struct {
+	baseExpr
+	Expr     Expr
+	Fallback Expr   // for `expr or value`
+	ErrName  string // for `expr or err { ... }`
+	Handler  *Block // for `expr or err { ... }`
+}

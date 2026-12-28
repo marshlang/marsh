@@ -1,0 +1,114 @@
+package checker
+
+import (
+	"testing"
+
+	"github.com/marshlang/marsh/internal/lexer"
+	"github.com/marshlang/marsh/internal/parser"
+)
+
+func checkSource(t *testing.T, src string) []Error {
+	t.Helper()
+	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	if len(lexErrs) != 0 {
+		t.Fatalf("unexpected lex errors: %v", lexErrs)
+	}
+	file, parseErrs := parser.New("test.mr", tokens).ParseFile()
+	if len(parseErrs) != 0 {
+		t.Fatalf("unexpected parse errors: %v", parseErrs)
+	}
+	_, errs := New().CheckFile(file)
+	return errs
+}
+
+func TestCheckDesignExample(t *testing.T) {
+	src := `
+import std.io;
+
+@error
+enum CheckoutError {
+    EmptyCart,
+    NotEnoughStock,
+}
+
+interface IReservable {
+    int!CheckoutError Reserve(int requested);
+}
+
+class Inventory(pub int Available) : IReservable {
+    pub int!CheckoutError Reserve(int requested) {
+        if requested == 0 {
+            fail CheckoutError.EmptyCart;
+        }
+        if requested > Available {
+            fail CheckoutError.NotEnoughStock;
+        }
+        Available -= requested;
+        return Available;
+    }
+}
+
+class CheckoutService(priv IReservable inventory) {
+    pub int!CheckoutError Run(int requested) {
+        var remaining = inventory.Reserve(requested)?;
+        println($"Order reserved. Left: {remaining}");
+        return remaining;
+    }
+}
+
+int main() {
+    var service = new CheckoutService(new Inventory(8));
+    var left = service.Run(3) or err {
+        if err == CheckoutError.EmptyCart {
+            eprintln("Add at least one item.");
+        } else {
+            eprintln("Not enough stock.");
+        }
+        return 1;
+    };
+
+    var safeLeft = service.Run(99) or 0;
+    return 0;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) != 0 {
+		t.Fatalf("expected no type errors, got: %v", errs)
+	}
+}
+
+func TestCheckVisibilityViolation(t *testing.T) {
+	src := `
+class Secret(priv int code) {}
+
+int main() {
+    var s = new Secret(42);
+    var x = s.code;
+    return x;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) == 0 {
+		t.Fatal("expected visibility error for accessing priv field")
+	}
+}
+
+func TestCheckErrorPropagationMismatch(t *testing.T) {
+	src := `
+@error enum ErrA { FailA }
+@error enum ErrB { FailB }
+
+int!ErrA DoA() {
+    fail ErrA.FailA;
+}
+
+int!ErrB DoB() {
+    var x = DoA()?;
+    return x;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) == 0 {
+		t.Fatal("expected error type mismatch on '?'")
+	}
+}
