@@ -53,7 +53,7 @@ class TaskStore {
         var task = new Task(nextId, title, level);
         tasks.Add(task);
         byId.Set(nextId, task);
-        nextId += 1;
+        nextId++;
         return task;
     }
 
@@ -67,44 +67,29 @@ class TaskStore {
 
     pub int CountDone() {
         var total = 0;
-        for var i = 0; i < tasks.Len(); i += 1 {
-            if tasks[i].IsDone() {
-                total += 1;
+        foreach var t in tasks {
+            if t.IsDone() {
+                total++;
             }
         }
         return total;
     }
 
     pub void PrintAll() {
-        for var i = 0; i < tasks.Len(); i += 1 {
-            println(tasks[i].Format());
+        foreach var t in tasks {
+            println(t.Format());
         }
     }
 }
 
-int tryEmpty(TaskStore store) {
+int main() {
+    var store = new TaskStore();
+
     store.Add("   ", Priority.Low) or err {
         if err == TaskError.EmptyTitle {
             println("Validation ok: empty title rejected");
         }
-        return 1;
     };
-    return 0;
-}
-
-int tryDoubleComplete(TaskStore store, int id) {
-    store.Complete(id) or err {
-        if err == TaskError.AlreadyDone {
-            println("Validation ok: double-complete rejected");
-        }
-        return 1;
-    };
-    return 0;
-}
-
-int main() {
-    var store = new TaskStore();
-    tryEmpty(store);
 
     var t1 = store.Add("  Write lexer  ", Priority.High) or err {
         eprintln($"Unexpected error: {err}");
@@ -119,7 +104,11 @@ int main() {
         eprintln($"Complete failed: {err}");
         return 1;
     };
-    tryDoubleComplete(store, t1.Id);
+    store.Complete(t1.Id) or err {
+        if err == TaskError.AlreadyDone {
+            println("Validation ok: double-complete rejected");
+        }
+    };
     store.PrintAll();
     println($"Done: {store.CountDone()}/{t2.Id}");
     return 0;
