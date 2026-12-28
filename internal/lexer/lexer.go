@@ -239,6 +239,9 @@ func (l *Lexer) nextToken() token.Token {
 		if l.match('=') {
 			return token.Token{Type: token.EQ, Literal: "==", Span: span}
 		}
+		if l.match('>') {
+			return token.Token{Type: token.FAT_ARROW, Literal: "=>", Span: span}
+		}
 		return token.Token{Type: token.ASSIGN, Literal: "=", Span: span}
 	case '!':
 		if l.match('=') {

@@ -377,3 +377,65 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunMatch(t *testing.T) {
+	src := `
+@error enum CheckoutError {
+    EmptyCart,
+    NotEnoughStock,
+}
+
+enum Priority {
+    Low,
+    Medium,
+    High,
+}
+
+int!CheckoutError Buy(int qty) {
+    if qty == 0 {
+        fail CheckoutError.EmptyCart;
+    }
+    if qty > 5 {
+        fail CheckoutError.NotEnoughStock;
+    }
+    return 5 - qty;
+}
+
+string Label(Priority p) {
+    return match p {
+        Priority.Low => "low",
+        Priority.Medium => "medium",
+        Priority.High => "high",
+    };
+}
+
+int main() {
+    println(Label(Priority.Low));
+    println(Label(Priority.High));
+
+    Buy(99) or err {
+        match err {
+            CheckoutError.EmptyCart => println("empty"),
+            CheckoutError.NotEnoughStock => println("no-stock"),
+        }
+    };
+
+    var code = 2;
+    var desc = match code {
+        1 => "one",
+        2 => "two",
+        _ => "other",
+    };
+    println(desc);
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "low\nhigh\nno-stock\ntwo\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

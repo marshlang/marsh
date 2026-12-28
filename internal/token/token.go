@@ -39,6 +39,7 @@ const (
 	FOR
 	FOREACH
 	IN
+	MATCH
 	RETURN
 	FAIL
 	OR
@@ -61,6 +62,7 @@ const (
 	SLASH      // /
 	PERCENT    // %
 	ASSIGN     // =
+	FAT_ARROW  // =>
 	PLUS_EQ    // +=
 	MINUS_EQ   // -=
 	STAR_EQ    // *=
@@ -119,6 +121,7 @@ var typeNames = map[Type]string{
 	FOR:          "for",
 	FOREACH:      "foreach",
 	IN:           "in",
+	MATCH:        "match",
 	RETURN:       "return",
 	FAIL:         "fail",
 	OR:           "or",
@@ -139,6 +142,7 @@ var typeNames = map[Type]string{
 	SLASH:        "/",
 	PERCENT:      "%",
 	ASSIGN:       "=",
+	FAT_ARROW:    "=>",
 	PLUS_EQ:      "+=",
 	MINUS_EQ:     "-=",
 	STAR_EQ:      "*=",
@@ -192,6 +196,7 @@ var keywords = map[string]Type{
 	"for":       FOR,
 	"foreach":   FOREACH,
 	"in":        IN,
+	"match":     MATCH,
 	"return":    RETURN,
 	"fail":      FAIL,
 	"or":        OR,

@@ -576,6 +576,38 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.endScope()
 		}
 		c.fn.Code[jumpOk].A = len(c.fn.Code)
+	case *ir.Match:
+		subjSlot := c.addLocal("")
+		c.compileExpr(ex.Subject)
+		c.fn.Emit(bytecode.OpStoreLocal, subjSlot, 0, line)
+		var endJumps []int
+		for _, arm := range ex.Arms {
+			nextArm := -1
+			if !arm.IsWildcard {
+				c.fn.Emit(bytecode.OpLoadLocal, subjSlot, 0, arm.Span.Line)
+				c.compileExpr(arm.Pattern)
+				c.fn.Emit(bytecode.OpEq, 0, 0, arm.Span.Line)
+				nextArm = c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, arm.Span.Line)
+			}
+			if arm.Block != nil {
+				c.compileBlock(arm.Block)
+				c.fn.Emit(bytecode.OpNull, 0, 0, arm.Span.Line)
+			} else if arm.Expr != nil {
+				c.compileExpr(arm.Expr)
+			} else {
+				c.fn.Emit(bytecode.OpNull, 0, 0, arm.Span.Line)
+			}
+			endJumps = append(endJumps, c.fn.Emit(bytecode.OpJump, 0, 0, arm.Span.Line))
+			if nextArm != -1 {
+				c.fn.Code[nextArm].A = len(c.fn.Code)
+			}
+		}
+		// Fallback value if no arm matched.
+		c.fn.Emit(bytecode.OpNull, 0, 0, line)
+		end := len(c.fn.Code)
+		for _, j := range endJumps {
+			c.fn.Code[j].A = end
+		}
 	}
 }
 

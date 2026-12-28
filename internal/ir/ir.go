@@ -456,3 +456,17 @@ type Or struct {
 	ErrName  string // for `expr or err { ... }`
 	Handler  *Block // for `expr or err { ... }`
 }
+
+type MatchArm struct {
+	Span       token.Span
+	IsWildcard bool
+	Pattern    Expr
+	Expr       Expr
+	Block      *Block
+}
+
+type Match struct {
+	baseExpr
+	Subject Expr
+	Arms    []MatchArm
+}

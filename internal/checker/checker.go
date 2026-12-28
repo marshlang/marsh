@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/marshlang/marsh/internal/ast"
 	"github.com/marshlang/marsh/internal/ir"
@@ -550,6 +551,9 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		if orEx, ok := st.Expr.(*ast.OrExpr); ok && orEx.Handler != nil {
 			return &ir.ExprStmt{Span: st.Span, Expr: c.checkOrExpr(orEx, sc, true)}
 		}
+		if matchEx, ok := st.Expr.(*ast.MatchExpr); ok {
+			return &ir.ExprStmt{Span: st.Span, Expr: c.checkMatchExpr(matchEx, sc, true)}
+		}
 		return &ir.ExprStmt{Span: st.Span, Expr: c.checkExpr(st.Expr, sc)}
 	case *ast.IfStmt:
 		cond := c.checkExpr(st.Cond, sc)
@@ -898,6 +902,8 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		return r
 	case *ast.OrExpr:
 		return c.checkOrExpr(ex, sc, false)
+	case *ast.MatchExpr:
+		return c.checkMatchExpr(ex, sc, false)
 	default:
 		r := &ir.NullLit{}
 		r.Type = ir.Invalid
@@ -1130,6 +1136,72 @@ func (c *Checker) lookupFieldInHierarchy(cls *ir.Class, name string) *ir.Field {
 		}
 	}
 	return nil
+}
+
+func (c *Checker) checkMatchExpr(ex *ast.MatchExpr, sc *scope, isStmt bool) ir.Expr {
+	subj := c.checkExpr(ex.Subject, sc)
+	out := &ir.Match{Subject: subj}
+	out.Span = ex.Span
+
+	hasWildcard := false
+	coveredVariants := make(map[string]bool)
+	var resultType *ir.Type
+
+	for _, arm := range ex.Arms {
+		irArm := ir.MatchArm{Span: arm.Span, IsWildcard: arm.IsWildcard}
+		if arm.IsWildcard {
+			hasWildcard = true
+		} else {
+			pat := c.checkExpr(arm.Pattern, sc)
+			irArm.Pattern = pat
+			if subj.ExprType().Kind != ir.TypeInvalid && pat.ExprType().Kind != ir.TypeInvalid {
+				if !c.isAssignable(subj.ExprType(), pat.ExprType()) && !c.isAssignable(pat.ExprType(), subj.ExprType()) {
+					c.addError(arm.Pattern.GetSpan(), "match pattern type '%s' does not match subject type '%s'", pat.ExprType(), subj.ExprType())
+				}
+			}
+			if ev, ok := pat.(*ir.EnumVariant); ok {
+				coveredVariants[ev.Variant] = true
+			}
+		}
+
+		if arm.Block != nil {
+			irArm.Block = c.checkBlock(arm.Block, sc)
+		} else if arm.Expr != nil {
+			armExpr := c.checkExpr(arm.Expr, sc)
+			irArm.Expr = armExpr
+			if !isStmt {
+				if resultType == nil {
+					resultType = armExpr.ExprType()
+				} else if !c.isAssignable(resultType, armExpr.ExprType()) {
+					c.addError(arm.Expr.GetSpan(), "match arm type '%s' does not match expected '%s'", armExpr.ExprType(), resultType)
+				}
+			}
+		}
+		out.Arms = append(out.Arms, irArm)
+	}
+
+	// Exhaustiveness check for enums and @error enums.
+	subjKind := subj.ExprType().Kind
+	if !hasWildcard && (subjKind == ir.TypeEnum || subjKind == ir.TypeErrorEnum) {
+		if en, ok := c.prog.Enums[subj.ExprType().Name]; ok {
+			var missing []string
+			for _, v := range en.Order {
+				if !coveredVariants[v] {
+					missing = append(missing, v)
+				}
+			}
+			if len(missing) > 0 {
+				c.addError(ex.Span, "match on '%s' is not exhaustive; missing: %s", en.Name, strings.Join(missing, ", "))
+			}
+		}
+	}
+
+	if isStmt || resultType == nil {
+		out.Type = ir.Void
+	} else {
+		out.Type = resultType
+	}
+	return out
 }
 
 func (c *Checker) checkOrExpr(ex *ast.OrExpr, sc *scope, discard bool) ir.Expr {

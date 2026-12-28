@@ -154,3 +154,43 @@ int main() {
 		t.Fatalf("expected no errors for statement-level 'or err', got: %v", errs)
 	}
 }
+
+func TestCheckMatchExhaustiveness(t *testing.T) {
+	src := `
+@error enum Err { A, B, C }
+
+int main() {
+    var e = Err.A;
+    var s = match e {
+        Err.A => "a",
+        Err.B => "b",
+    };
+    println(s);
+    return 0;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) == 0 {
+		t.Fatal("expected non-exhaustive match error for missing Err.C")
+	}
+}
+
+func TestCheckMatchWildcardSatisfiesExhaustiveness(t *testing.T) {
+	src := `
+@error enum Err { A, B, C }
+
+int main() {
+    var e = Err.A;
+    var s = match e {
+        Err.A => "a",
+        _ => "other",
+    };
+    println(s);
+    return 0;
+}
+`
+	errs := checkSource(t, src)
+	if len(errs) != 0 {
+		t.Fatalf("expected no errors with wildcard arm, got: %v", errs)
+	}
+}

@@ -539,6 +539,10 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return p.parseForStmt()
 	case token.FOREACH:
 		return p.parseForEachStmt()
+	case token.MATCH:
+		m := p.parseMatchExpr()
+		p.match(token.SEMICOLON) // optional ';' after statement-level match
+		return &ast.ExprStmt{Span: m.Span, Expr: m}
 	case token.RETURN:
 		return p.parseReturnStmt()
 	case token.FAIL:
@@ -950,6 +954,8 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return expr
 	case token.NEW:
 		return p.parseNewExpr()
+	case token.MATCH:
+		return p.parseMatchExpr()
 	case token.LBRACKET:
 		return p.parseListLit()
 	case token.LBRACE:
@@ -992,6 +998,35 @@ func (p *Parser) parseNewExpr() *ast.NewExpr {
 	}
 	args := p.parseArgList()
 	return &ast.NewExpr{Span: start, Type: t, Args: args}
+}
+
+func (p *Parser) parseMatchExpr() *ast.MatchExpr {
+	start := p.advance().Span // match
+	subject := p.parseExpr()
+	if _, ok := p.expect(token.LBRACE, "expected '{' to open match expression"); !ok {
+		return &ast.MatchExpr{Span: start, Subject: subject}
+	}
+	var arms []ast.MatchArm
+	for !p.atEnd() && p.peek().Type != token.RBRACE {
+		armSpan := p.peek().Span
+		arm := ast.MatchArm{Span: armSpan}
+		if p.peek().Type == token.IDENT && p.peek().Literal == "_" && p.peekAt(1).Type == token.FAT_ARROW {
+			p.advance()
+			arm.IsWildcard = true
+		} else {
+			arm.Pattern = p.parseExpr()
+		}
+		p.expect(token.FAT_ARROW, "expected '=>' after match pattern")
+		if p.peek().Type == token.LBRACE {
+			arm.Block = p.parseBlock()
+		} else {
+			arm.Expr = p.parseExpr()
+		}
+		arms = append(arms, arm)
+		p.match(token.COMMA) // optional comma between arms
+	}
+	p.expect(token.RBRACE, "expected '}' to close match expression")
+	return &ast.MatchExpr{Span: start, Subject: subject, Arms: arms}
 }
 
 func (p *Parser) parseListLit() *ast.ListLit {
