@@ -22,6 +22,7 @@ type loopCtx struct {
 // Compiler lowers Typed IR into Marsh bytecode.
 type Compiler struct {
 	mod       *bytecode.Module
+	prog      *ir.Program
 	fn        *bytecode.FuncInfo
 	locals    []local
 	depth     int
@@ -32,6 +33,7 @@ type Compiler struct {
 // Compile lowers a typechecked IR program into an executable bytecode module.
 func Compile(prog *ir.Program) (*bytecode.Module, error) {
 	c := &Compiler{
+		prog: prog,
 		mod: &bytecode.Module{
 			FuncIndex:  make(map[string]int),
 			ClassIndex: make(map[string]int),
@@ -409,6 +411,26 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.fn.Emit(bytecode.OpNot, 0, 0, line)
 		}
 	case *ir.Binary:
+		if ex.Op == token.AND {
+			c.compileExpr(ex.Left)
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+			c.fn.Emit(bytecode.OpPop, 0, 0, line)
+			c.compileExpr(ex.Right)
+			c.fn.Code[jumpEnd].A = len(c.fn.Code)
+			return
+		}
+		if ex.Op == token.OR_OP {
+			c.compileExpr(ex.Left)
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			jumpRight := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+			c.fn.Code[jumpRight].A = len(c.fn.Code)
+			c.fn.Emit(bytecode.OpPop, 0, 0, line)
+			c.compileExpr(ex.Right)
+			c.fn.Code[jumpEnd].A = len(c.fn.Code)
+			return
+		}
 		c.compileExpr(ex.Left)
 		c.compileExpr(ex.Right)
 		switch ex.Op {
@@ -438,10 +460,6 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.fn.Emit(bytecode.OpGt, 0, 0, line)
 		case token.GTE:
 			c.fn.Emit(bytecode.OpGte, 0, 0, line)
-		case token.AND:
-			c.fn.Emit(bytecode.OpMul, 0, 0, line) // placeholder replaced if short-circuit needed
-		case token.OR_OP:
-			c.fn.Emit(bytecode.OpAdd, 0, 0, line)
 		}
 	case *ir.Call:
 		if ex.IsNative {
@@ -472,6 +490,7 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		}
 		clsIdx := c.mod.ClassIndex[ex.ClassName]
 		c.fn.Emit(bytecode.OpNewObj, clsIdx, len(ex.Args), line)
+		c.emitFieldInitializers(ex.ClassName, line)
 	case *ir.Index:
 		c.compileExpr(ex.Object)
 		c.compileExpr(ex.Index)
@@ -494,5 +513,27 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.endScope()
 		}
 		c.fn.Code[jumpOk].A = len(c.fn.Code)
+	}
+}
+
+func (c *Compiler) emitFieldInitializers(className string, line int) {
+	cls := c.prog.Classes[className]
+	if cls == nil {
+		return
+	}
+	var chain []*ir.Class
+	for cur := cls; cur != nil; cur = cur.Base {
+		chain = append(chain, cur)
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		for _, f := range chain[i].Fields {
+			if f.Init == nil {
+				continue
+			}
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.compileExpr(f.Init)
+			nameIdx := c.fn.AddConst(bytecode.StringValue(f.Name))
+			c.fn.Emit(bytecode.OpSetField, nameIdx, 0, line)
+		}
 	}
 }

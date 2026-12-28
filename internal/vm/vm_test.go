@@ -158,3 +158,72 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, "Rex: Woof!")
 	}
 }
+
+func TestRunShortCircuitLogicalOps(t *testing.T) {
+	src := `
+bool Boom() {
+    println("BOOM");
+    return true;
+}
+
+int main() {
+    if false && Boom() {
+        return 1;
+    }
+    if true || Boom() {
+        println("or-short-circuited");
+    }
+    if true && !false {
+        println("and-ok");
+    }
+    if false || true {
+        println("or-ok");
+    }
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	if strings.Contains(stdout, "BOOM") {
+		t.Fatalf("expected short-circuit to skip Boom(), got stdout: %q", stdout)
+	}
+	for _, want := range []string{"or-short-circuited", "and-ok", "or-ok"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("missing %q in stdout: %q", want, stdout)
+		}
+	}
+}
+
+func TestRunFieldInitializers(t *testing.T) {
+	src := `
+class Base {
+    prot int baseCount = 10;
+}
+
+class Counter(pub int Step) : Base {
+    priv int value = 0;
+
+    pub int Next() {
+        value += Step;
+        return baseCount + value;
+    }
+}
+
+int main() {
+    var c = new Counter(5);
+    println(c.Next());
+    println(c.Next());
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "15\n20\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}
