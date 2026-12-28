@@ -221,6 +221,7 @@ type Class struct {
 	Module     string
 	Visibility int
 	IsAbstract bool
+	IsRecord   bool
 	Base       *Class
 	BaseArgs   []Expr
 	Interfaces []*Interface

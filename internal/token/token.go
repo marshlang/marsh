@@ -26,6 +26,7 @@ const (
 	PRIV
 	PROT
 	CLASS
+	RECORD
 	INTERFACE
 	ENUM
 	ABSTRACT
@@ -111,6 +112,7 @@ var typeNames = map[Type]string{
 	PRIV:         "priv",
 	PROT:         "prot",
 	CLASS:        "class",
+	RECORD:       "record",
 	INTERFACE:    "interface",
 	ENUM:         "enum",
 	ABSTRACT:     "abstract",
@@ -189,6 +191,7 @@ var keywords = map[string]Type{
 	"priv":      PRIV,
 	"prot":      PROT,
 	"class":     CLASS,
+	"record":    RECORD,
 	"interface": INTERFACE,
 	"enum":      ENUM,
 	"abstract":  ABSTRACT,

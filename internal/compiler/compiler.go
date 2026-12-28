@@ -45,6 +45,7 @@ func Compile(prog *ir.Program) (*bytecode.Module, error) {
 	for _, cls := range prog.ClassOrder {
 		ci := &bytecode.ClassInfo{
 			Name:       cls.Name,
+			IsRecord:   cls.IsRecord,
 			PrimaryCnt: cls.PrimaryCnt,
 			Methods:    make(map[string]int),
 		}

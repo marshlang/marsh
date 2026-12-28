@@ -136,10 +136,12 @@ type EnumVal struct {
 	Ordinal  int
 }
 
-// ObjectVal represents a heap-allocated class instance.
+// ObjectVal represents a heap-allocated class or record instance.
 type ObjectVal struct {
-	ClassName string
-	Fields    map[string]Value
+	ClassName    string
+	IsRecord     bool
+	RecordFields []string
+	Fields       map[string]Value
 }
 
 // ListVal is a reference-typed dynamic list backing List<T>.
@@ -215,6 +217,13 @@ func (v Value) String() string {
 		if v.Obj == nil {
 			return "null"
 		}
+		if v.Obj.IsRecord {
+			parts := make([]string, len(v.Obj.RecordFields))
+			for i, name := range v.Obj.RecordFields {
+				parts[i] = fmt.Sprintf("%s = %s", name, v.Obj.Fields[name].String())
+			}
+			return fmt.Sprintf("%s { %s }", v.Obj.ClassName, strings.Join(parts, ", "))
+		}
 		return fmt.Sprintf("<%s>", v.Obj.ClassName)
 	case ValList:
 		if v.List == nil {
@@ -271,6 +280,7 @@ func (f *FuncInfo) Emit(op OpCode, a, b, line int) int {
 type ClassInfo struct {
 	Name       string
 	BaseName   string
+	IsRecord   bool
 	Interfaces []string
 	Fields     []string
 	PrimaryCnt int

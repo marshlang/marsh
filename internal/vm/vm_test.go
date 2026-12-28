@@ -1005,3 +1005,32 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunRecords(t *testing.T) {
+	src := `
+record User(string Name, int Age);
+record Point<T>(T X, T Y);
+
+int main() {
+    var a = new User("Ala", 22);
+    var b = new User("Ala", 22);
+    var c = new User("Jan", 17);
+
+    println($"eq={a == b} neq={a != c} diff={a == c}");
+    println(a);
+
+    var p1 = new Point<int>(1, 2);
+    var p2 = new Point<int>(1, 2);
+    println($"ptEq={p1 == p2}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "eq=true neq=true diff=false\nUser { Name = Ala, Age = 22 }\nptEq=true\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

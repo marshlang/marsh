@@ -137,6 +137,7 @@ type ClassDecl struct {
 	Span          token.Span
 	Visibility    Visibility
 	IsAbstract    bool
+	IsRecord      bool
 	Name          string
 	TypeParams    []string
 	PrimaryParams []Param

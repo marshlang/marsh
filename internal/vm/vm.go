@@ -103,7 +103,11 @@ func (v *VM) Run() (int, error) {
 			cls := v.mod.Classes[ins.A]
 			obj := &bytecode.ObjectVal{
 				ClassName: cls.Name,
+				IsRecord:  cls.IsRecord,
 				Fields:    make(map[string]bytecode.Value, len(cls.Fields)),
+			}
+			if cls.IsRecord {
+				obj.RecordFields = cls.Fields[:cls.PrimaryCnt]
 			}
 			for i := ins.B - 1; i >= 0; i-- {
 				val := v.pop()
@@ -742,7 +746,24 @@ func valuesEqual(a, b bytecode.Value) bool {
 	case bytecode.ValEnum, bytecode.ValError:
 		return a.Enum.EnumName == b.Enum.EnumName && a.Enum.Ordinal == b.Enum.Ordinal
 	case bytecode.ValObject:
-		return a.Obj == b.Obj
+		if a.Obj == b.Obj {
+			return true
+		}
+		if a.Obj == nil || b.Obj == nil {
+			return false
+		}
+		if a.Obj.IsRecord && b.Obj.IsRecord && a.Obj.ClassName == b.Obj.ClassName {
+			if len(a.Obj.RecordFields) != len(b.Obj.RecordFields) {
+				return false
+			}
+			for _, name := range a.Obj.RecordFields {
+				if !valuesEqual(a.Obj.Fields[name], b.Obj.Fields[name]) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
 	default:
 		return false
 	}

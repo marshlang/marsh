@@ -199,6 +199,8 @@ func (p *Parser) parseDecl() ast.Decl {
 		return p.parseClassDecl(startSpan, vis, true)
 	case token.CLASS:
 		return p.parseClassDecl(startSpan, vis, false)
+	case token.RECORD:
+		return p.parseRecordDecl(startSpan, vis)
 	default:
 		return p.parseFuncDecl(startSpan, vis)
 	}
@@ -305,6 +307,41 @@ func (p *Parser) parseInterfaceDecl(start token.Span, vis ast.Visibility) *ast.I
 		Bases:      bases,
 		Methods:    methods,
 	}
+}
+
+func (p *Parser) parseRecordDecl(start token.Span, vis ast.Visibility) *ast.ClassDecl {
+	p.advance() // record
+	nameTok, ok := p.expect(token.IDENT, "expected record name")
+	if !ok {
+		return nil
+	}
+	typeParams := p.parseTypeParams()
+	var primaryParams []ast.Param
+	if p.peek().Type == token.LPAREN {
+		primaryParams = p.parseParamList(true)
+		// Record positional parameters are public by default (C#-style).
+		for i := range primaryParams {
+			if !primaryParams[i].HasVis {
+				primaryParams[i].HasVis = true
+				primaryParams[i].Visibility = ast.VisPublic
+			}
+		}
+	}
+	cls := &ast.ClassDecl{
+		Span:          start,
+		Visibility:    vis,
+		IsRecord:      true,
+		Name:          nameTok.Literal,
+		TypeParams:    typeParams,
+		PrimaryParams: primaryParams,
+	}
+	if p.match(token.SEMICOLON) {
+		return cls
+	}
+	if p.match(token.LBRACE) {
+		p.expect(token.RBRACE, "expected '}' to close record body")
+	}
+	return cls
 }
 
 func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract bool) *ast.ClassDecl {

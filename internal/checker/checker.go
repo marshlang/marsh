@@ -410,6 +410,7 @@ func (c *Checker) registerClass(d *ast.ClassDecl) {
 		Module:     d.Span.File,
 		Visibility: int(d.Visibility),
 		IsAbstract: d.IsAbstract,
+		IsRecord:   d.IsRecord,
 		FieldMap:   make(map[string]*ir.Field),
 		PropMap:    make(map[string]*ir.Property),
 		Methods:    make(map[string]*ir.Method),
