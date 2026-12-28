@@ -260,3 +260,47 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunIncDec(t *testing.T) {
+	src := `
+class Counter {
+    pub int n = 10;
+}
+
+int main() {
+    var i = 5;
+    println($"post={i++} after={i}");
+    println($"pre={++i} after={i}");
+    println($"postDec={i--} after={i}");
+    println($"preDec={--i} after={i}");
+
+    var sum = 0;
+    for var k = 0; k < 4; k++ {
+        sum += k;
+    }
+    println($"sum={sum}");
+
+    var c = new Counter();
+    println($"fieldPost={c.n++} fieldPre={++c.n}");
+    var list = [1, 2];
+    println($"idxPost={list[0]++} idxNow={list[0]}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"post=5 after=6",
+		"pre=7 after=7",
+		"postDec=7 after=6",
+		"preDec=5 after=5",
+		"sum=6",
+		"fieldPost=10 fieldPre=12",
+		"idxPost=1 idxNow=2",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

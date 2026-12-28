@@ -383,6 +383,17 @@ type UnaryExpr struct {
 func (*UnaryExpr) exprNode()           {}
 func (e *UnaryExpr) GetSpan() token.Span { return e.Span }
 
+// IncDecExpr represents prefix (++x, --x) or postfix (x++, x--) increment/decrement.
+type IncDecExpr struct {
+	Span   token.Span
+	Op     token.Type // PLUS_PLUS or MINUS_MINUS
+	Target Expr
+	Prefix bool
+}
+
+func (*IncDecExpr) exprNode()           {}
+func (e *IncDecExpr) GetSpan() token.Span { return e.Span }
+
 type BinaryExpr struct {
 	Span  token.Span
 	Left  Expr

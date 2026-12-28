@@ -53,6 +53,8 @@ const (
 	// Operators.
 	PLUS       // +
 	MINUS      // -
+	PLUS_PLUS  // ++
+	MINUS_MINUS // --
 	STAR       // *
 	SLASH      // /
 	PERCENT    // %
@@ -127,6 +129,8 @@ var typeNames = map[Type]string{
 	CONTINUE:     "continue",
 	PLUS:         "+",
 	MINUS:        "-",
+	PLUS_PLUS:    "++",
+	MINUS_MINUS:  "--",
 	STAR:         "*",
 	SLASH:        "/",
 	PERCENT:      "%",

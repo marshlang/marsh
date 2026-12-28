@@ -822,6 +822,11 @@ func (p *Parser) parseUnary() ast.Expr {
 		expr := p.parseUnary()
 		return &ast.UnaryExpr{Span: op.Span, Op: op.Type, Expr: expr}
 	}
+	if p.match(token.PLUS_PLUS, token.MINUS_MINUS) {
+		op := p.peekAt(-1)
+		target := p.parsePostfix()
+		return &ast.IncDecExpr{Span: op.Span, Op: op.Type, Target: target, Prefix: true}
+	}
 	return p.parsePostfix()
 }
 
@@ -851,6 +856,9 @@ func (p *Parser) parsePostfix() ast.Expr {
 		case token.QUESTION:
 			tok := p.advance()
 			expr = &ast.PropagateExpr{Span: tok.Span, Expr: expr}
+		case token.PLUS_PLUS, token.MINUS_MINUS:
+			tok := p.advance()
+			expr = &ast.IncDecExpr{Span: tok.Span, Op: tok.Type, Target: expr, Prefix: false}
 		default:
 			return expr
 		}

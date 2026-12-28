@@ -410,6 +410,8 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		case token.BANG:
 			c.fn.Emit(bytecode.OpNot, 0, 0, line)
 		}
+	case *ir.IncDec:
+		c.compileIncDec(ex)
 	case *ir.Binary:
 		if ex.Op == token.AND {
 			c.compileExpr(ex.Left)
@@ -518,6 +520,92 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			c.endScope()
 		}
 		c.fn.Code[jumpOk].A = len(c.fn.Code)
+	}
+}
+
+func (c *Compiler) compileIncDec(ex *ir.IncDec) {
+	line := ex.Span.Line
+	stepOp := bytecode.OpAdd
+	if ex.Op == token.MINUS_MINUS {
+		stepOp = bytecode.OpSub
+	}
+	oneVal := bytecode.IntValue(1)
+	if ex.Type.Kind == ir.TypeFloat {
+		oneVal = bytecode.FloatValue(1.0)
+	}
+	oneIdx := c.fn.AddConst(oneVal)
+
+	switch tgt := ex.Target.(type) {
+	case *ir.VarRef:
+		slot, ok := c.resolveLocal(tgt.Name)
+		if !ok {
+			return
+		}
+		if ex.Prefix {
+			c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+			c.fn.Emit(stepOp, 0, 0, line)
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.fn.Emit(bytecode.OpStoreLocal, slot, 0, line)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+			c.fn.Emit(stepOp, 0, 0, line)
+			c.fn.Emit(bytecode.OpStoreLocal, slot, 0, line)
+		}
+	case *ir.FieldRef:
+		objSlot := c.addLocal("")
+		oldSlot := c.addLocal("")
+		newSlot := c.addLocal("")
+		if tgt.Object != nil {
+			c.compileExpr(tgt.Object)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, 0, 0, line)
+		}
+		c.fn.Emit(bytecode.OpStoreLocal, objSlot, 0, line)
+		nameIdx := c.fn.AddConst(bytecode.StringValue(tgt.Name))
+		c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+		c.fn.Emit(bytecode.OpGetField, nameIdx, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, oldSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+		c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+		c.fn.Emit(stepOp, 0, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, newSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+		c.fn.Emit(bytecode.OpSetField, nameIdx, 0, line)
+		if ex.Prefix {
+			c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+		}
+	case *ir.Index:
+		objSlot := c.addLocal("")
+		idxSlot := c.addLocal("")
+		oldSlot := c.addLocal("")
+		newSlot := c.addLocal("")
+		c.compileExpr(tgt.Object)
+		c.fn.Emit(bytecode.OpStoreLocal, objSlot, 0, line)
+		c.compileExpr(tgt.Index)
+		c.fn.Emit(bytecode.OpStoreLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpGetIndex, 0, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, oldSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+		c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+		c.fn.Emit(stepOp, 0, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, newSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+		c.fn.Emit(bytecode.OpSetIndex, 0, 0, line)
+		if ex.Prefix {
+			c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+		}
 	}
 }
 

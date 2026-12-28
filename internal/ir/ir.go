@@ -399,6 +399,13 @@ type Unary struct {
 	Expr Expr
 }
 
+type IncDec struct {
+	baseExpr
+	Op     token.Type // PLUS_PLUS or MINUS_MINUS
+	Target Expr
+	Prefix bool
+}
+
 type Binary struct {
 	baseExpr
 	Left  Expr

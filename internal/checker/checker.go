@@ -741,6 +741,20 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 			out.Type = ir.Bool
 		}
 		return out
+	case *ast.IncDecExpr:
+		target := c.checkExpr(ex.Target, sc)
+		switch target.(type) {
+		case *ir.VarRef, *ir.FieldRef, *ir.Index:
+		default:
+			c.addError(ex.Span, "operator '%s' requires an assignable variable, field, or index", ex.Op)
+		}
+		t := target.ExprType()
+		if t.Kind != ir.TypeInt && t.Kind != ir.TypeFloat && t.Kind != ir.TypeInvalid {
+			c.addError(ex.Span, "operator '%s' requires int or float, got '%s'", ex.Op, t)
+		}
+		out := &ir.IncDec{Op: ex.Op, Target: target, Prefix: ex.Prefix}
+		out.Span, out.Type = ex.Span, t
+		return out
 	case *ast.BinaryExpr:
 		left := c.checkExpr(ex.Left, sc)
 		right := c.checkExpr(ex.Right, sc)

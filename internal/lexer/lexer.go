@@ -208,10 +208,16 @@ func (l *Lexer) nextToken() token.Token {
 		if l.match('=') {
 			return token.Token{Type: token.PLUS_EQ, Literal: "+=", Span: span}
 		}
+		if l.match('+') {
+			return token.Token{Type: token.PLUS_PLUS, Literal: "++", Span: span}
+		}
 		return token.Token{Type: token.PLUS, Literal: "+", Span: span}
 	case '-':
 		if l.match('=') {
 			return token.Token{Type: token.MINUS_EQ, Literal: "-=", Span: span}
+		}
+		if l.match('-') {
+			return token.Token{Type: token.MINUS_MINUS, Literal: "--", Span: span}
 		}
 		return token.Token{Type: token.MINUS, Literal: "-", Span: span}
 	case '*':
