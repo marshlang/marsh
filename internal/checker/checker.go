@@ -589,6 +589,28 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		body := c.checkBlock(st.Body, forSc)
 		c.loopDepth--
 		return &ir.For{Span: st.Span, Init: init, Cond: cond, Post: post, Body: body}
+	case *ast.ForEachStmt:
+		iter := c.checkExpr(st.Iterable, sc)
+		var elemT *ir.Type
+		switch iter.ExprType().Kind {
+		case ir.TypeList:
+			elemT = iter.ExprType().Elem
+		case ir.TypeString:
+			elemT = ir.Char
+		case ir.TypeMap:
+			elemT = iter.ExprType().Key
+		case ir.TypeInvalid:
+			elemT = ir.Invalid
+		default:
+			c.addError(st.Iterable.GetSpan(), "cannot iterate over type '%s' in foreach", iter.ExprType())
+			elemT = ir.Invalid
+		}
+		feScope := newScope(sc)
+		feScope.define(st.Name, elemT)
+		c.loopDepth++
+		body := c.checkBlock(st.Body, feScope)
+		c.loopDepth--
+		return &ir.ForEach{Span: st.Span, Name: st.Name, ElemType: elemT, Iterable: iter, Body: body}
 	case *ast.ReturnStmt:
 		expected := c.curRetType
 		if expected != nil && expected.Kind == ir.TypeErrorUnion {

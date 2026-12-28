@@ -225,6 +225,17 @@ type ForStmt struct {
 func (*ForStmt) stmtNode()           {}
 func (s *ForStmt) GetSpan() token.Span { return s.Span }
 
+// ForEachStmt represents `foreach var name in iterable { ... }`.
+type ForEachStmt struct {
+	Span     token.Span
+	Name     string
+	Iterable Expr
+	Body     *BlockStmt
+}
+
+func (*ForEachStmt) stmtNode()           {}
+func (s *ForEachStmt) GetSpan() token.Span { return s.Span }
+
 // ReturnStmt represents `return [expr];`.
 type ReturnStmt struct {
 	Span  token.Span

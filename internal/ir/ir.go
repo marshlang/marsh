@@ -273,6 +273,16 @@ type For struct {
 
 func (*For) irStmt() {}
 
+type ForEach struct {
+	Span     token.Span
+	Name     string
+	ElemType *Type
+	Iterable Expr
+	Body     *Block
+}
+
+func (*ForEach) irStmt() {}
+
 type Return struct {
 	Span  token.Span
 	Value Expr

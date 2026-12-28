@@ -37,6 +37,8 @@ const (
 	ELSE
 	WHILE
 	FOR
+	FOREACH
+	IN
 	RETURN
 	FAIL
 	OR
@@ -115,6 +117,8 @@ var typeNames = map[Type]string{
 	ELSE:         "else",
 	WHILE:        "while",
 	FOR:          "for",
+	FOREACH:      "foreach",
+	IN:           "in",
 	RETURN:       "return",
 	FAIL:         "fail",
 	OR:           "or",
@@ -186,6 +190,8 @@ var keywords = map[string]Type{
 	"else":      ELSE,
 	"while":     WHILE,
 	"for":       FOR,
+	"foreach":   FOREACH,
+	"in":        IN,
 	"return":    RETURN,
 	"fail":      FAIL,
 	"or":        OR,

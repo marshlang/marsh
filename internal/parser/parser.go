@@ -537,6 +537,8 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return p.parseWhileStmt()
 	case token.FOR:
 		return p.parseForStmt()
+	case token.FOREACH:
+		return p.parseForEachStmt()
 	case token.RETURN:
 		return p.parseReturnStmt()
 	case token.FAIL:
@@ -681,6 +683,24 @@ func (p *Parser) parseForStmt() *ast.ForStmt {
 		Cond: cond,
 		Post: post,
 		Body: body,
+	}
+}
+
+func (p *Parser) parseForEachStmt() *ast.ForEachStmt {
+	tok := p.advance() // foreach
+	p.match(token.VAR) // optional `var`
+	nameTok, ok := p.expect(token.IDENT, "expected loop variable name after 'foreach'")
+	if !ok {
+		return nil
+	}
+	p.expect(token.IN, "expected 'in' in foreach statement")
+	iter := p.parseExpr()
+	body := p.parseBlock()
+	return &ast.ForEachStmt{
+		Span:     tok.Span,
+		Name:     nameTok.Literal,
+		Iterable: iter,
+		Body:     body,
 	}
 }
 

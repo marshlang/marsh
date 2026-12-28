@@ -252,6 +252,62 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 			c.fn.Code[p].A = postPos
 		}
 		c.endScope()
+	case *ir.ForEach:
+		line := st.Span.Line
+		c.beginScope()
+		iterSlot := c.addLocal("")
+		c.compileExpr(st.Iterable)
+		if st.Iterable.ExprType().Kind == ir.TypeMap {
+			keysIdx := c.fn.AddConst(bytecode.StringValue("__map_Keys"))
+			c.fn.Emit(bytecode.OpCallNative, keysIdx, 1, line)
+		}
+		c.fn.Emit(bytecode.OpStoreLocal, iterSlot, 0, line)
+
+		idxSlot := c.addLocal("")
+		zeroIdx := c.fn.AddConst(bytecode.IntValue(0))
+		c.fn.Emit(bytecode.OpConst, zeroIdx, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, idxSlot, 0, line)
+
+		lenSlot := c.addLocal("")
+		lenFnIdx := c.fn.AddConst(bytecode.StringValue("len"))
+		c.fn.Emit(bytecode.OpLoadLocal, iterSlot, 0, line)
+		c.fn.Emit(bytecode.OpCallNative, lenFnIdx, 1, line)
+		c.fn.Emit(bytecode.OpStoreLocal, lenSlot, 0, line)
+
+		condPos := len(c.fn.Code)
+		c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, lenSlot, 0, line)
+		c.fn.Emit(bytecode.OpLt, 0, 0, line)
+		jumpEnd := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+
+		elemSlot := c.addLocal(st.Name)
+		c.fn.Emit(bytecode.OpLoadLocal, iterSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpGetIndex, 0, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, elemSlot, 0, line)
+
+		c.loops = append(c.loops, loopCtx{continueTarget: -1})
+		c.compileBlock(st.Body)
+
+		postPos := len(c.fn.Code)
+		oneIdx := c.fn.AddConst(bytecode.IntValue(1))
+		c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+		c.fn.Emit(bytecode.OpAdd, 0, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, idxSlot, 0, line)
+		c.fn.Emit(bytecode.OpJump, condPos, 0, line)
+
+		end := len(c.fn.Code)
+		c.fn.Code[jumpEnd].A = end
+		loop := c.loops[len(c.loops)-1]
+		c.loops = c.loops[:len(c.loops)-1]
+		for _, p := range loop.breakPatches {
+			c.fn.Code[p].A = end
+		}
+		for _, p := range loop.continuePatches {
+			c.fn.Code[p].A = postPos
+		}
+		c.endScope()
 	case *ir.Return:
 		if st.Value != nil {
 			c.compileExpr(st.Value)

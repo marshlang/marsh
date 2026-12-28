@@ -304,3 +304,43 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunForEach(t *testing.T) {
+	src := `
+int main() {
+    var nums = [10, 20, 30, 40];
+    var sum = 0;
+    foreach var n in nums {
+        if n == 20 {
+            continue;
+        }
+        if n == 40 {
+            break;
+        }
+        sum += n;
+    }
+    println($"sum={sum}");
+
+    var word = "hi!";
+    var chars = "";
+    foreach var ch in word {
+        chars = $"{chars}{ch}-";
+    }
+    println($"chars={chars}");
+
+    var m = {"only": 99};
+    foreach var k in m {
+        println($"map={k}:{m[k]}");
+    }
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "sum=40\nchars=h-i-!-\nmap=only:99\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}
