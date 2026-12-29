@@ -1371,3 +1371,28 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunMatchMultiPatternAndGuard(t *testing.T) {
+	src := `
+string Classify(int n) => match n {
+    0 => "zero",
+    1, 2, 3 => "small",
+    _ when n < 0 => "negative",
+    _ when n % 2 == 0 => "big-even",
+    _ => "big-odd",
+};
+
+int main() {
+    println($"{Classify(0)} {Classify(2)} {Classify(-5)} {Classify(10)} {Classify(9)}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "zero small negative big-even big-odd\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

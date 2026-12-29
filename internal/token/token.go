@@ -43,6 +43,7 @@ const (
 	IN
 	IS
 	MATCH
+	WHEN
 	RETURN
 	FAIL
 	DEFER
@@ -132,6 +133,7 @@ var typeNames = map[Type]string{
 	IN:           "in",
 	IS:           "is",
 	MATCH:        "match",
+	WHEN:         "when",
 	RETURN:       "return",
 	FAIL:         "fail",
 	DEFER:        "defer",
@@ -214,6 +216,7 @@ var keywords = map[string]Type{
 	"in":        IN,
 	"is":        IS,
 	"match":     MATCH,
+	"when":      WHEN,
 	"return":    RETURN,
 	"fail":      FAIL,
 	"defer":     DEFER,

@@ -552,11 +552,12 @@ type OrExpr struct {
 func (*OrExpr) exprNode()           {}
 func (e *OrExpr) GetSpan() token.Span { return e.Span }
 
-// MatchArm represents one branch `pattern => expr | { block }` inside a match expression.
+// MatchArm represents one branch `pattern[, pattern2...] [when guard] => expr | { block }`.
 type MatchArm struct {
 	Span       token.Span
 	IsWildcard bool
-	Pattern    Expr       // nil when IsWildcard is true
+	Patterns   []Expr     // empty when IsWildcard is true
+	Guard      Expr       // optional `when cond` guard
 	Expr       Expr       // non-nil for expression arm
 	Block      *BlockStmt // non-nil for block arm
 }

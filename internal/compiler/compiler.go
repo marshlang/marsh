@@ -843,12 +843,30 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		c.fn.Emit(bytecode.OpStoreLocal, subjSlot, 0, line)
 		var endJumps []int
 		for _, arm := range ex.Arms {
-			nextArm := -1
+			var failJumps []int
 			if !arm.IsWildcard {
-				c.fn.Emit(bytecode.OpLoadLocal, subjSlot, 0, arm.Span.Line)
-				c.compileExpr(arm.Pattern)
-				c.fn.Emit(bytecode.OpEq, 0, 0, arm.Span.Line)
-				nextArm = c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, arm.Span.Line)
+				var matchJumps []int
+				for i, pat := range arm.Patterns {
+					c.fn.Emit(bytecode.OpLoadLocal, subjSlot, 0, arm.Span.Line)
+					c.compileExpr(pat)
+					c.fn.Emit(bytecode.OpEq, 0, 0, arm.Span.Line)
+					if i < len(arm.Patterns)-1 {
+						// If false, continue checking next pattern; if true, jump to guard/body.
+						skipJump := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, arm.Span.Line)
+						matchJumps = append(matchJumps, c.fn.Emit(bytecode.OpJump, 0, 0, arm.Span.Line))
+						c.fn.Code[skipJump].A = len(c.fn.Code)
+					} else {
+						failJumps = append(failJumps, c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, arm.Span.Line))
+					}
+				}
+				matchedAt := len(c.fn.Code)
+				for _, j := range matchJumps {
+					c.fn.Code[j].A = matchedAt
+				}
+			}
+			if arm.Guard != nil {
+				c.compileExpr(arm.Guard)
+				failJumps = append(failJumps, c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, arm.Span.Line))
 			}
 			if arm.Block != nil {
 				c.compileBlock(arm.Block)
@@ -859,8 +877,9 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 				c.fn.Emit(bytecode.OpNull, 0, 0, arm.Span.Line)
 			}
 			endJumps = append(endJumps, c.fn.Emit(bytecode.OpJump, 0, 0, arm.Span.Line))
-			if nextArm != -1 {
-				c.fn.Code[nextArm].A = len(c.fn.Code)
+			nextAt := len(c.fn.Code)
+			for _, j := range failJumps {
+				c.fn.Code[j].A = nextAt
 			}
 		}
 		// Fallback value if no arm matched.

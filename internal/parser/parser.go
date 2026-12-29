@@ -1357,11 +1357,19 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 	for !p.atEnd() && p.peek().Type != token.RBRACE {
 		armSpan := p.peek().Span
 		arm := ast.MatchArm{Span: armSpan}
-		if p.peek().Type == token.IDENT && p.peek().Literal == "_" && p.peekAt(1).Type == token.FAT_ARROW {
+		if p.peek().Type == token.IDENT && p.peek().Literal == "_" && (p.peekAt(1).Type == token.FAT_ARROW || p.peekAt(1).Type == token.WHEN) {
 			p.advance()
 			arm.IsWildcard = true
 		} else {
-			arm.Pattern = p.parseExpr()
+			for {
+				arm.Patterns = append(arm.Patterns, p.parseExpr())
+				if !p.match(token.COMMA) {
+					break
+				}
+			}
+		}
+		if p.match(token.WHEN) {
+			arm.Guard = p.parseExpr()
 		}
 		p.expect(token.FAT_ARROW, "expected '=>' after match pattern")
 		if p.peek().Type == token.LBRACE {

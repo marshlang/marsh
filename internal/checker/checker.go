@@ -2247,18 +2247,31 @@ func (c *Checker) checkMatchExpr(ex *ast.MatchExpr, sc *scope, isStmt bool) ir.E
 	for _, arm := range ex.Arms {
 		irArm := ir.MatchArm{Span: arm.Span, IsWildcard: arm.IsWildcard}
 		if arm.IsWildcard {
-			hasWildcard = true
+			if arm.Guard == nil {
+				hasWildcard = true
+			}
 		} else {
-			pat := c.checkExpr(arm.Pattern, sc)
-			irArm.Pattern = pat
-			if subj.ExprType().Kind != ir.TypeInvalid && pat.ExprType().Kind != ir.TypeInvalid {
-				if !c.isAssignable(subj.ExprType(), pat.ExprType()) && !c.isAssignable(pat.ExprType(), subj.ExprType()) {
-					c.addError(arm.Pattern.GetSpan(), "match pattern type '%s' does not match subject type '%s'", pat.ExprType(), subj.ExprType())
+			for _, patAST := range arm.Patterns {
+				pat := c.checkExpr(patAST, sc)
+				irArm.Patterns = append(irArm.Patterns, pat)
+				if subj.ExprType().Kind != ir.TypeInvalid && pat.ExprType().Kind != ir.TypeInvalid {
+					if !c.isAssignable(subj.ExprType(), pat.ExprType()) && !c.isAssignable(pat.ExprType(), subj.ExprType()) {
+						c.addError(patAST.GetSpan(), "match pattern type '%s' does not match subject type '%s'", pat.ExprType(), subj.ExprType())
+					}
+				}
+				if arm.Guard == nil {
+					if ev, ok := pat.(*ir.EnumVariant); ok {
+						coveredVariants[ev.Variant] = true
+					}
 				}
 			}
-			if ev, ok := pat.(*ir.EnumVariant); ok {
-				coveredVariants[ev.Variant] = true
+		}
+		if arm.Guard != nil {
+			guard := c.checkExpr(arm.Guard, sc)
+			if guard.ExprType().Kind != ir.TypeBool && guard.ExprType().Kind != ir.TypeInvalid {
+				c.addError(arm.Guard.GetSpan(), "match guard must be bool, got '%s'", guard.ExprType())
 			}
+			irArm.Guard = guard
 		}
 
 		if arm.Block != nil {

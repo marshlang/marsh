@@ -560,7 +560,8 @@ type Or struct {
 type MatchArm struct {
 	Span       token.Span
 	IsWildcard bool
-	Pattern    Expr
+	Patterns   []Expr
+	Guard      Expr
 	Expr       Expr
 	Block      *Block
 }

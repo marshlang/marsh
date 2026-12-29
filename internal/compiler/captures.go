@@ -124,7 +124,10 @@ func walkExprCaptures(e ir.Expr, out map[string]bool) {
 	case *ir.Match:
 		walkExprCaptures(ex.Subject, out)
 		for _, arm := range ex.Arms {
-			walkExprCaptures(arm.Pattern, out)
+			for _, p := range arm.Patterns {
+				walkExprCaptures(p, out)
+			}
+			walkExprCaptures(arm.Guard, out)
 			walkExprCaptures(arm.Expr, out)
 			walkBlockCaptures(arm.Block, out)
 		}
