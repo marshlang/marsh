@@ -602,6 +602,29 @@ func (p *Parser) parseParamList(allowVisibility bool) []ast.Param {
 
 func (p *Parser) parseTypeRef() *ast.TypeRef {
 	tok := p.peek()
+	if tok.Type == token.LPAREN {
+		p.advance() // (
+		var elems []*ast.TypeRef
+		for {
+			t := p.parseTypeRef()
+			if t == nil {
+				break
+			}
+			elems = append(elems, t)
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+		p.expect(token.RPAREN, "expected ')' to close tuple type")
+		ref := &ast.TypeRef{Span: tok.Span, Name: "Tuple", TupleArgs: elems}
+		if p.match(token.QUESTION) {
+			ref.Nullable = true
+		}
+		if p.match(token.BANG) {
+			ref.ErrType = p.parseTypeRef()
+		}
+		return ref
+	}
 	if tok.Type != token.IDENT {
 		p.addError(tok.Span, "expected type name (got %s)", tok.Type)
 		return nil
@@ -710,7 +733,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 }
 
 func (p *Parser) looksLikeTypedVarDecl() bool {
-	if p.peek().Type != token.IDENT {
+	if p.peek().Type != token.IDENT && p.peek().Type != token.LPAREN {
 		return false
 	}
 	// Save and speculatively scan a type ref followed by an identifier.
@@ -725,6 +748,32 @@ func (p *Parser) looksLikeTypedVarDecl() bool {
 
 func (p *Parser) parseVarDecl(expectSemi bool) *ast.VarDeclStmt {
 	tok := p.advance() // var
+	if p.match(token.LPAREN) {
+		var names []string
+		for {
+			nTok, ok := p.expect(token.IDENT, "expected variable name in tuple destructuring")
+			if !ok {
+				break
+			}
+			names = append(names, nTok.Literal)
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+		p.expect(token.RPAREN, "expected ')' after destructured variable names")
+		if _, ok := p.expect(token.ASSIGN, "expected '=' in 'var' declaration"); !ok {
+			return nil
+		}
+		init := p.parseExpr()
+		if expectSemi {
+			p.expect(token.SEMICOLON, "expected ';' after variable declaration")
+		}
+		return &ast.VarDeclStmt{
+			Span:  tok.Span,
+			Names: names,
+			Init:  init,
+		}
+	}
 	nameTok, ok := p.expect(token.IDENT, "expected variable name after 'var'")
 	if !ok {
 		return nil
@@ -1249,6 +1298,17 @@ func (p *Parser) parsePrimary() ast.Expr {
 		}
 		p.advance()
 		expr := p.parseExpr()
+		if p.match(token.COMMA) {
+			elems := []ast.Expr{expr}
+			for {
+				elems = append(elems, p.parseExpr())
+				if !p.match(token.COMMA) {
+					break
+				}
+			}
+			p.expect(token.RPAREN, "expected ')' to close tuple literal")
+			return &ast.TupleLit{Span: tok.Span, Elements: elems}
+		}
 		p.expect(token.RPAREN, "expected ')'")
 		return expr
 	case token.NEW:

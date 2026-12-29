@@ -500,7 +500,13 @@ func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
 	}
 
 	var base *ir.Type
-	if c.typeParamEnv != nil {
+	if len(ref.TupleArgs) > 0 {
+		elems := make([]*ir.Type, len(ref.TupleArgs))
+		for i, a := range ref.TupleArgs {
+			elems[i] = c.resolveType(a)
+		}
+		base = ir.NewTuple(elems)
+	} else if c.typeParamEnv != nil {
 		if sub, ok := c.typeParamEnv[ref.Name]; ok {
 			base = sub
 		}
@@ -954,6 +960,32 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 	case *ast.BlockStmt:
 		return c.checkBlock(st, sc)
 	case *ast.VarDeclStmt:
+		if len(st.Names) > 0 {
+			initExpr := c.checkExpr(st.Init, sc)
+			it := initExpr.ExprType()
+			if it.Kind != ir.TypeTuple {
+				if it.Kind != ir.TypeInvalid {
+					c.addError(st.Init.GetSpan(), "cannot destructure non-tuple type '%s'", it)
+				}
+				for _, name := range st.Names {
+					sc.define(name, ir.Invalid)
+				}
+				return &ir.VarDecl{Span: st.Span, Names: st.Names, Type: it, Init: initExpr}
+			}
+			if len(st.Names) != len(it.Tuple) {
+				c.addError(st.Span, "tuple has %d elements, cannot destructure into %d variables", len(it.Tuple), len(st.Names))
+			}
+			for i, name := range st.Names {
+				elemT := ir.Invalid
+				if i < len(it.Tuple) {
+					elemT = it.Tuple[i]
+				}
+				if name != "_" && !sc.define(name, elemT) {
+					c.addError(st.Span, "variable '%s' is already declared in this scope", name)
+				}
+			}
+			return &ir.VarDecl{Span: st.Span, Names: st.Names, Type: it, Init: initExpr}
+		}
 		var initExpr ir.Expr
 		var t *ir.Type
 		if st.Type != nil {
@@ -1221,6 +1253,17 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 			}
 		}
 		return out
+	case *ast.TupleLit:
+		out := &ir.TupleLit{}
+		out.Span = ex.Span
+		elemTypes := make([]*ir.Type, len(ex.Elements))
+		for i, el := range ex.Elements {
+			checked := c.checkExpr(el, sc)
+			out.Elements = append(out.Elements, checked)
+			elemTypes[i] = checked.ExprType()
+		}
+		out.Type = ir.NewTuple(elemTypes)
+		return out
 	case *ast.ListLit:
 		out := &ir.ListLit{}
 		out.Span = ex.Span
@@ -1369,6 +1412,20 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		objType := obj.ExprType()
 		if ex.Safe && objType.Kind == ir.TypeNullable {
 			objType = objType.Elem
+		}
+		if objType.Kind == ir.TypeTuple && strings.HasPrefix(ex.Name, "Item") {
+			idx := 0
+			if _, err := fmt.Sscanf(ex.Name, "Item%d", &idx); err == nil && idx >= 1 && idx <= len(objType.Tuple) {
+				idxLit := &ir.IntLit{Value: int64(idx - 1)}
+				idxLit.Span, idxLit.Type = ex.Span, ir.Int
+				r := &ir.Index{Object: obj, Index: idxLit}
+				r.Span, r.Type = ex.Span, objType.Tuple[idx-1]
+				return r
+			}
+			c.addError(ex.Span, "tuple '%s' has no element '%s'", objType, ex.Name)
+			r := &ir.FieldRef{Object: obj, Name: ex.Name}
+			r.Span, r.Type = ex.Span, ir.Invalid
+			return r
 		}
 		if objType.Kind == ir.TypeClass {
 			cls := c.prog.Classes[objType.Name]

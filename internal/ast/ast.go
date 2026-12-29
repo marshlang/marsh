@@ -46,12 +46,13 @@ type Decl interface {
 
 // TypeRef represents a syntactic type annotation.
 type TypeRef struct {
-	Span     token.Span
-	Module   string // optional module alias prefix, e.g. `ui` in `ui.Point`
-	Name     string
-	TypeArgs []*TypeRef
-	Nullable bool     // T?
-	ErrType  *TypeRef // T!E
+	Span      token.Span
+	Module    string     // optional module alias prefix, e.g. `ui` in `ui.Point`
+	Name      string
+	TypeArgs  []*TypeRef
+	TupleArgs []*TypeRef // non-empty for tuple type `(T1, T2, ...)`
+	Nullable  bool       // T?
+	ErrType   *TypeRef   // T!E
 }
 
 // Param represents a function, method, or primary constructor parameter.
@@ -186,12 +187,13 @@ type BlockStmt struct {
 func (*BlockStmt) stmtNode()           {}
 func (s *BlockStmt) GetSpan() token.Span { return s.Span }
 
-// VarDeclStmt represents `var name = expr;` or `Type name [= expr];`.
+// VarDeclStmt represents `var name = expr;` or `Type name [= expr];` or `var (a, b) = expr;`.
 type VarDeclStmt struct {
-	Span token.Span
-	Type *TypeRef // nil for `var`
-	Name string
-	Init Expr
+	Span  token.Span
+	Type  *TypeRef // nil for `var`
+	Name  string
+	Names []string // non-empty for tuple destructuring `var (a, b) = expr;`
+	Init  Expr
 }
 
 func (*VarDeclStmt) stmtNode()           {}
@@ -394,6 +396,15 @@ type InterpStringExpr struct {
 
 func (*InterpStringExpr) exprNode()           {}
 func (e *InterpStringExpr) GetSpan() token.Span { return e.Span }
+
+// TupleLit represents `(e1, e2, ...)`.
+type TupleLit struct {
+	Span     token.Span
+	Elements []Expr
+}
+
+func (*TupleLit) exprNode()           {}
+func (e *TupleLit) GetSpan() token.Span { return e.Span }
 
 // ListLit represents `[e1, e2, ...]`.
 type ListLit struct {

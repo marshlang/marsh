@@ -220,6 +220,13 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			}
 			v.push(bytecode.Value{Kind: bytecode.ValMap, Map: m})
 
+		case bytecode.OpNewTuple:
+			elems := make([]bytecode.Value, ins.A)
+			for i := ins.A - 1; i >= 0; i-- {
+				elems[i] = v.pop()
+			}
+			v.push(bytecode.Value{Kind: bytecode.ValTuple, Tuple: elems})
+
 		case bytecode.OpGetIndex:
 			idx := v.pop()
 			obj := v.pop()
@@ -236,6 +243,12 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 					val = bytecode.NullValue()
 				}
 				v.push(val)
+			case bytecode.ValTuple:
+				i := int(idx.Int)
+				if i < 0 || i >= len(obj.Tuple) {
+					return 1, v.runtimeError(ins.Line, "tuple index %d out of range", i)
+				}
+				v.push(obj.Tuple[i])
 			case bytecode.ValString:
 				rs := []rune(obj.Str)
 				i := int(idx.Int)
@@ -869,6 +882,16 @@ func valuesEqual(a, b bytecode.Value) bool {
 			return true
 		}
 		return false
+	case bytecode.ValTuple:
+		if len(a.Tuple) != len(b.Tuple) {
+			return false
+		}
+		for i := range a.Tuple {
+			if !valuesEqual(a.Tuple[i], b.Tuple[i]) {
+				return false
+			}
+		}
+		return true
 	default:
 		return false
 	}

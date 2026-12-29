@@ -1396,3 +1396,36 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunTuplesAndDestructuring(t *testing.T) {
+	src := `
+(int, int) MinMax(List<int> nums) {
+    var lo = nums[0];
+    var hi = nums[0];
+    foreach var n in nums {
+        if n < lo { lo = n; }
+        if n > hi { hi = n; }
+    }
+    return (lo, hi);
+}
+
+int main() {
+    var (lo, hi) = MinMax([5, 1, 9, 3]);
+    println($"min={lo} max={hi}");
+
+    var pair = ("Ada", 22);
+    println($"{pair.Item1}:{pair.Item2} eq={pair == ("Ada", 22)} str={pair}");
+    var (_, age) = pair;
+    println($"age={age}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "min=1 max=9\nAda:22 eq=true str=(Ada, 22)\nage=22\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

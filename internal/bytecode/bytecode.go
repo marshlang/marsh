@@ -30,6 +30,7 @@ const (
 
 	OpNewList
 	OpNewMap
+	OpNewTuple
 	OpGetIndex
 	OpSetIndex
 	OpSlice
@@ -84,6 +85,7 @@ var opNames = map[OpCode]string{
 	OpSetStatic:   "SET_STATIC",
 	OpNewList:     "NEW_LIST",
 	OpNewMap:      "NEW_MAP",
+	OpNewTuple:    "NEW_TUPLE",
 	OpGetIndex:    "GET_INDEX",
 	OpSetIndex:    "SET_INDEX",
 	OpSlice:       "SLICE",
@@ -138,6 +140,7 @@ const (
 	ValObject
 	ValList
 	ValMap
+	ValTuple
 	ValClosure
 	ValCell
 )
@@ -185,6 +188,7 @@ type Value struct {
 	Obj     *ObjectVal
 	List    *ListVal
 	Map     map[string]Value
+	Tuple   []Value
 	Closure *ClosureVal
 	Cell    *CellVal
 }
@@ -259,6 +263,12 @@ func (v Value) String() string {
 			parts = append(parts, fmt.Sprintf("%s: %s", k, val.String()))
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
+	case ValTuple:
+		parts := make([]string, len(v.Tuple))
+		for i, el := range v.Tuple {
+			parts[i] = el.String()
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
 	case ValClosure:
 		return fmt.Sprintf("<fn#%d>", v.Closure.FuncIndex)
 	case ValCell:

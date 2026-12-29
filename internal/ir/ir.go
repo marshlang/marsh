@@ -26,6 +26,7 @@ const (
 	TypeInterface
 	TypeList
 	TypeMap
+	TypeTuple
 	TypeFunc
 	TypeNullable
 	TypeErrorUnion
@@ -41,6 +42,7 @@ type Type struct {
 	Err      *Type   // ErrorUnion Val!Err
 	Params   []*Type // Func<Params..., Ret>
 	Ret      *Type   // Func<Params..., Ret>
+	Tuple    []*Type // (T1, T2, ...)
 	IsError  bool
 	TypeArgs []*Type
 }
@@ -70,6 +72,10 @@ func NewFunc(params []*Type, ret *Type) *Type {
 	return &Type{Kind: TypeFunc, Name: "Func", Params: params, Ret: ret}
 }
 
+func NewTuple(elems []*Type) *Type {
+	return &Type{Kind: TypeTuple, Name: "Tuple", Tuple: elems}
+}
+
 func NewNullable(elem *Type) *Type {
 	if elem.Kind == TypeNullable {
 		return elem
@@ -97,6 +103,12 @@ func (t *Type) String() string {
 		}
 		parts[len(t.Params)] = t.Ret.String()
 		return fmt.Sprintf("Func<%s>", strings.Join(parts, ", "))
+	case TypeTuple:
+		parts := make([]string, len(t.Tuple))
+		for i, e := range t.Tuple {
+			parts[i] = e.String()
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
 	case TypeNullable:
 		return t.Elem.String() + "?"
 	case TypeErrorUnion:
@@ -135,6 +147,16 @@ func (t *Type) Equal(other *Type) bool {
 		}
 		for i := range t.Params {
 			if !t.Params[i].Equal(other.Params[i]) {
+				return false
+			}
+		}
+		return true
+	case TypeTuple:
+		if len(t.Tuple) != len(other.Tuple) {
+			return false
+		}
+		for i := range t.Tuple {
+			if !t.Tuple[i].Equal(other.Tuple[i]) {
 				return false
 			}
 		}
@@ -272,10 +294,11 @@ type Block struct {
 func (*Block) irStmt() {}
 
 type VarDecl struct {
-	Span token.Span
-	Name string
-	Type *Type
-	Init Expr
+	Span  token.Span
+	Name  string
+	Names []string // non-empty for tuple destructuring `var (a, b) = expr;`
+	Type  *Type
+	Init  Expr
 }
 
 func (*VarDecl) irStmt() {}
@@ -453,6 +476,11 @@ type InterpPart struct {
 type InterpString struct {
 	baseExpr
 	Parts []InterpPart
+}
+
+type TupleLit struct {
+	baseExpr
+	Elements []Expr
 }
 
 type ListLit struct {

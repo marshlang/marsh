@@ -228,6 +228,27 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 	case *ir.Block:
 		c.compileBlock(st)
 	case *ir.VarDecl:
+		if len(st.Names) > 0 {
+			tmpSlot := c.addLocal("")
+			c.compileExpr(st.Init)
+			c.fn.Emit(bytecode.OpStoreLocal, tmpSlot, 0, st.Span.Line)
+			for i, name := range st.Names {
+				if name == "_" {
+					continue
+				}
+				c.fn.Emit(bytecode.OpLoadLocal, tmpSlot, 0, st.Span.Line)
+				idxConst := c.fn.AddConst(bytecode.IntValue(int64(i)))
+				c.fn.Emit(bytecode.OpConst, idxConst, 0, st.Span.Line)
+				c.fn.Emit(bytecode.OpGetIndex, 0, 0, st.Span.Line)
+				slot := c.addLocal(name)
+				if c.captured[name] {
+					c.locals[slot].isCell = true
+					c.fn.Emit(bytecode.OpNewCell, 0, 0, st.Span.Line)
+				}
+				c.fn.Emit(bytecode.OpStoreLocal, slot, 0, st.Span.Line)
+			}
+			return
+		}
 		if st.Init != nil {
 			c.compileExpr(st.Init)
 		} else {
@@ -637,6 +658,11 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 				c.fn.Emit(bytecode.OpConcat, 0, 0, line)
 			}
 		}
+	case *ir.TupleLit:
+		for _, el := range ex.Elements {
+			c.compileExpr(el)
+		}
+		c.fn.Emit(bytecode.OpNewTuple, len(ex.Elements), 0, line)
 	case *ir.ListLit:
 		for _, el := range ex.Elements {
 			c.compileExpr(el)

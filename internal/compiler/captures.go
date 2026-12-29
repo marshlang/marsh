@@ -76,6 +76,10 @@ func walkExprCaptures(e ir.Expr, out map[string]bool) {
 				walkExprCaptures(p.Expr, out)
 			}
 		}
+	case *ir.TupleLit:
+		for _, el := range ex.Elements {
+			walkExprCaptures(el, out)
+		}
 	case *ir.ListLit:
 		for _, el := range ex.Elements {
 			walkExprCaptures(el, out)
