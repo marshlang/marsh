@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/marshlang/marsh/internal/bytecode"
@@ -17,11 +18,12 @@ import (
 const usage = `Marsh - lightweight object-oriented programming language
 
 Usage:
-  marsh run <file.mr>     Compile and execute a Marsh program
-  marsh test <file.mr>    Compile and run Test* functions in a Marsh file
-  marsh check <file.mr>   Parse and typecheck a Marsh program
-  marsh disasm <file.mr>  Compile and disassemble bytecode
-  marsh version           Print the Marsh toolchain version
+  marsh run <file.mr|.mrb>       Execute a Marsh program or compiled bytecode
+  marsh build <file.mr> [-o out] Compile a Marsh program to .mrb bytecode
+  marsh test <file.mr>           Compile and run Test* functions in a Marsh file
+  marsh check <file.mr>          Parse and typecheck a Marsh program
+  marsh disasm <file.mr|.mrb>    Disassemble bytecode
+  marsh version                  Print the Marsh toolchain version
 `
 
 const version = "0.1.0-dev"
@@ -59,24 +61,69 @@ func run(args []string, stdout, stderr *os.File) int {
 			return 1
 		}
 		return runTests(mod, stdout, stderr)
+	case "build":
+		if len(args) < 2 {
+			fmt.Fprintf(stderr, "error: missing input file for 'build'\n\n%s", usage)
+			return 1
+		}
+		path := args[1]
+		outPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".mrb"
+		if len(args) >= 4 && args[2] == "-o" {
+			outPath = args[3]
+		}
+		prog, ok := frontend(path, stderr)
+		if !ok {
+			return 1
+		}
+		mod, err := compiler.Compile(prog)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		data, err := bytecode.Encode(mod)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(outPath, data, 0o644); err != nil {
+			fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "built: %s\n", outPath)
+		return 0
 	case "check", "disasm", "run":
 		if len(args) < 2 {
 			fmt.Fprintf(stderr, "error: missing input file for '%s'\n\n%s", args[0], usage)
 			return 1
 		}
 		path := args[1]
-		prog, ok := frontend(path, stderr)
-		if !ok {
-			return 1
-		}
-		if args[0] == "check" {
-			fmt.Fprintf(stdout, "ok: %s\n", path)
-			return 0
-		}
-		mod, err := compiler.Compile(prog)
-		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
-			return 1
+		var mod *bytecode.Module
+		if args[0] != "check" && strings.HasSuffix(path, ".mrb") {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				fmt.Fprintf(stderr, "error: cannot read '%s': %v\n", path, err)
+				return 1
+			}
+			mod, err = bytecode.Decode(data)
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+		} else {
+			prog, ok := frontend(path, stderr)
+			if !ok {
+				return 1
+			}
+			if args[0] == "check" {
+				fmt.Fprintf(stdout, "ok: %s\n", path)
+				return 0
+			}
+			var err error
+			mod, err = compiler.Compile(prog)
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
 		}
 		if args[0] == "disasm" {
 			fmt.Fprint(stdout, bytecode.Disassemble(mod))
