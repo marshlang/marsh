@@ -788,6 +788,21 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 			argc := len(ex.Args)
 			if ex.Receiver != nil {
 				c.compileExpr(ex.Receiver)
+				if ex.Safe {
+					c.fn.Emit(bytecode.OpDup, 0, 0, line)
+					c.fn.Emit(bytecode.OpNull, 0, 0, line)
+					c.fn.Emit(bytecode.OpEq, 0, 0, line)
+					jumpCall := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+					jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+					c.fn.Code[jumpCall].A = len(c.fn.Code)
+					for _, a := range ex.Args {
+						c.compileExpr(a)
+					}
+					nameIdx := c.fn.AddConst(bytecode.StringValue(ex.FuncName))
+					c.fn.Emit(bytecode.OpCallNative, nameIdx, len(ex.Args)+1, line)
+					c.fn.Code[jumpEnd].A = len(c.fn.Code)
+					return
+				}
 				argc++
 			}
 			for _, a := range ex.Args {

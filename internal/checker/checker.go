@@ -1808,11 +1808,32 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			}
 			return r
 		case ir.TypeList:
-			return c.checkListMethod(ex, obj, mem.Name, args)
+			call := c.checkListMethod(ex, obj, objType, mem.Name, args)
+			if mem.Safe {
+				if cIR, ok := call.(*ir.Call); ok {
+					cIR.Safe = true
+					cIR.Type = ir.NewNullable(cIR.Type)
+				}
+			}
+			return call
 		case ir.TypeMap:
-			return c.checkMapMethod(ex, obj, mem.Name, args)
+			call := c.checkMapMethod(ex, obj, objType, mem.Name, args)
+			if mem.Safe {
+				if cIR, ok := call.(*ir.Call); ok {
+					cIR.Safe = true
+					cIR.Type = ir.NewNullable(cIR.Type)
+				}
+			}
+			return call
 		case ir.TypeString:
-			return c.checkStringMethod(ex, obj, mem.Name, args)
+			call := c.checkStringMethod(ex, obj, mem.Name, args)
+			if mem.Safe {
+				if cIR, ok := call.(*ir.Call); ok {
+					cIR.Safe = true
+					cIR.Type = ir.NewNullable(cIR.Type)
+				}
+			}
+			return call
 		case ir.TypeTask:
 			elemT := objType.Elem
 			r := &ir.Call{Receiver: obj, FuncName: "__task_" + mem.Name, Method: mem.Name, IsNative: true, Args: args}
@@ -2616,8 +2637,8 @@ func (c *Checker) lookupMethodInHierarchy(cls *ir.Class, name string) *ir.Method
 	return nil
 }
 
-func (c *Checker) checkListMethod(ex *ast.CallExpr, obj ir.Expr, name string, args []ir.Expr) ir.Expr {
-	elemT := obj.ExprType().Elem
+func (c *Checker) checkListMethod(ex *ast.CallExpr, obj ir.Expr, listType *ir.Type, name string, args []ir.Expr) ir.Expr {
+	elemT := listType.Elem
 	r := &ir.Call{Receiver: obj, FuncName: "__list_" + name, Method: name, IsNative: true, Args: args}
 	r.Span = ex.Span
 	switch name {
@@ -2637,15 +2658,15 @@ func (c *Checker) checkListMethod(ex *ast.CallExpr, obj ir.Expr, name string, ar
 		c.checkArgTypes(ex.Args, args, nil, "List.Clear")
 		r.Type = ir.Void
 	default:
-		c.addError(ex.Span, "type '%s' has no method '%s'", obj.ExprType(), name)
+		c.addError(ex.Span, "type '%s' has no method '%s'", listType, name)
 		r.Type = ir.Invalid
 	}
 	return r
 }
 
-func (c *Checker) checkMapMethod(ex *ast.CallExpr, obj ir.Expr, name string, args []ir.Expr) ir.Expr {
-	keyT := obj.ExprType().Key
-	valT := obj.ExprType().Val
+func (c *Checker) checkMapMethod(ex *ast.CallExpr, obj ir.Expr, mapType *ir.Type, name string, args []ir.Expr) ir.Expr {
+	keyT := mapType.Key
+	valT := mapType.Val
 	r := &ir.Call{Receiver: obj, FuncName: "__map_" + name, Method: name, IsNative: true, Args: args}
 	r.Span = ex.Span
 	switch name {
@@ -2668,7 +2689,7 @@ func (c *Checker) checkMapMethod(ex *ast.CallExpr, obj ir.Expr, name string, arg
 		c.checkArgTypes(ex.Args, args, nil, "Map.Keys")
 		r.Type = ir.NewList(keyT)
 	default:
-		c.addError(ex.Span, "type '%s' has no method '%s'", obj.ExprType(), name)
+		c.addError(ex.Span, "type '%s' has no method '%s'", mapType, name)
 		r.Type = ir.Invalid
 	}
 	return r
