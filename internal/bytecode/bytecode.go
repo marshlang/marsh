@@ -18,6 +18,9 @@ const (
 
 	OpLoadLocal
 	OpStoreLocal
+	OpNewCell
+	OpGetCell
+	OpSetCell
 
 	OpNewObj
 	OpGetField
@@ -68,6 +71,9 @@ var opNames = map[OpCode]string{
 	OpDup:         "DUP",
 	OpLoadLocal:   "LOAD_LOCAL",
 	OpStoreLocal:  "STORE_LOCAL",
+	OpNewCell:     "NEW_CELL",
+	OpGetCell:     "GET_CELL",
+	OpSetCell:     "SET_CELL",
 	OpNewObj:      "NEW_OBJ",
 	OpGetField:    "GET_FIELD",
 	OpSetField:    "SET_FIELD",
@@ -127,6 +133,7 @@ const (
 	ValList
 	ValMap
 	ValClosure
+	ValCell
 )
 
 // EnumVal represents a runtime enum or @error enum value.
@@ -155,6 +162,11 @@ type ClosureVal struct {
 	Captures  []Value
 }
 
+// CellVal is a heap-allocated mutable box for variables captured by closures.
+type CellVal struct {
+	Val Value
+}
+
 // Value is a tagged runtime value shared between constants and the VM stack.
 type Value struct {
 	Kind    ValueKind
@@ -168,6 +180,7 @@ type Value struct {
 	List    *ListVal
 	Map     map[string]Value
 	Closure *ClosureVal
+	Cell    *CellVal
 }
 
 func NullValue() Value                { return Value{Kind: ValNull} }
@@ -242,6 +255,11 @@ func (v Value) String() string {
 		return "{" + strings.Join(parts, ", ") + "}"
 	case ValClosure:
 		return fmt.Sprintf("<fn#%d>", v.Closure.FuncIndex)
+	case ValCell:
+		if v.Cell == nil {
+			return "null"
+		}
+		return v.Cell.Val.String()
 	default:
 		return "<unknown>"
 	}

@@ -98,6 +98,22 @@ func (v *VM) Run() (int, error) {
 			v.push(fr.locals[ins.A])
 		case bytecode.OpStoreLocal:
 			fr.locals[ins.A] = v.pop()
+		case bytecode.OpNewCell:
+			val := v.pop()
+			v.push(bytecode.Value{Kind: bytecode.ValCell, Cell: &bytecode.CellVal{Val: val}})
+		case bytecode.OpGetCell:
+			cell := v.pop()
+			if cell.Kind != bytecode.ValCell || cell.Cell == nil {
+				return 1, fmt.Errorf("line %d: runtime error: invalid closure cell", ins.Line)
+			}
+			v.push(cell.Cell.Val)
+		case bytecode.OpSetCell:
+			val := v.pop()
+			cell := v.pop()
+			if cell.Kind != bytecode.ValCell || cell.Cell == nil {
+				return 1, fmt.Errorf("line %d: runtime error: invalid closure cell", ins.Line)
+			}
+			cell.Cell.Val = val
 
 		case bytecode.OpNewObj:
 			cls := v.mod.Classes[ins.A]

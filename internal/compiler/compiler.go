@@ -9,8 +9,9 @@ import (
 )
 
 type local struct {
-	name  string
-	depth int
+	name   string
+	depth  int
+	isCell bool
 }
 
 type loopCtx struct {
@@ -28,6 +29,7 @@ type Compiler struct {
 	depth     int
 	inMethod  bool
 	loops     []loopCtx
+	captured  map[string]bool
 }
 
 // Compile lowers a typechecked IR program into an executable bytecode module.
@@ -122,10 +124,17 @@ func (c *Compiler) compileMethod(fi *bytecode.FuncInfo, m *ir.Method) {
 	c.depth = 0
 	c.inMethod = true
 	c.loops = nil
+	c.captured = collectCapturedNames(m.Body, nil)
 
 	c.addLocal("this")
 	for _, p := range m.Params {
-		c.addLocal(p.Name)
+		slot := c.addLocal(p.Name)
+		if c.captured[p.Name] {
+			c.locals[slot].isCell = true
+			fi.Emit(bytecode.OpLoadLocal, slot, 0, 0)
+			fi.Emit(bytecode.OpNewCell, 0, 0, 0)
+			fi.Emit(bytecode.OpStoreLocal, slot, 0, 0)
+		}
 	}
 	c.compileBlock(m.Body)
 	fi.Emit(bytecode.OpNull, 0, 0, 0)
@@ -139,9 +148,16 @@ func (c *Compiler) compileFunc(fi *bytecode.FuncInfo, fn *ir.Func) {
 	c.depth = 0
 	c.inMethod = false
 	c.loops = nil
+	c.captured = collectCapturedNames(fn.Body, nil)
 
 	for _, p := range fn.Params {
-		c.addLocal(p.Name)
+		slot := c.addLocal(p.Name)
+		if c.captured[p.Name] {
+			c.locals[slot].isCell = true
+			fi.Emit(bytecode.OpLoadLocal, slot, 0, 0)
+			fi.Emit(bytecode.OpNewCell, 0, 0, 0)
+			fi.Emit(bytecode.OpStoreLocal, slot, 0, 0)
+		}
 	}
 	c.compileBlock(fn.Body)
 	fi.Emit(bytecode.OpNull, 0, 0, 0)
@@ -193,6 +209,10 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 			c.fn.Emit(bytecode.OpNull, 0, 0, st.Span.Line)
 		}
 		slot := c.addLocal(st.Name)
+		if c.captured[st.Name] {
+			c.locals[slot].isCell = true
+			c.fn.Emit(bytecode.OpNewCell, 0, 0, st.Span.Line)
+		}
 		c.fn.Emit(bytecode.OpStoreLocal, slot, 0, st.Span.Line)
 	case *ir.Assign:
 		c.compileAssign(st)
@@ -363,6 +383,19 @@ func (c *Compiler) compileAssign(st *ir.Assign) {
 		if !ok {
 			return
 		}
+		if c.locals[slot].isCell {
+			c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			if st.Op == token.ASSIGN {
+				c.compileExpr(st.Value)
+			} else {
+				c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+				c.fn.Emit(bytecode.OpGetCell, 0, 0, line)
+				c.compileExpr(st.Value)
+				c.compileCompoundOp(st.Op, line)
+			}
+			c.fn.Emit(bytecode.OpSetCell, 0, 0, line)
+			return
+		}
 		if st.Op == token.ASSIGN {
 			c.compileExpr(st.Value)
 		} else {
@@ -423,6 +456,9 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 	case *ir.VarRef:
 		slot, _ := c.resolveLocal(ex.Name)
 		c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+		if slot >= 0 && slot < len(c.locals) && c.locals[slot].isCell {
+			c.fn.Emit(bytecode.OpGetCell, 0, 0, line)
+		}
 	case *ir.FieldRef:
 		if ex.Object != nil {
 			c.compileExpr(ex.Object)
@@ -695,18 +731,27 @@ func (c *Compiler) compileLambda(ex *ir.Lambda) {
 	savedDepth := c.depth
 	savedInMethod := c.inMethod
 	savedLoops := c.loops
+	savedCaptured := c.captured
 
 	c.fn = lamFi
 	c.locals = nil
 	c.depth = 0
 	c.inMethod = false
 	c.loops = nil
+	c.captured = collectCapturedNames(ex.Body, ex.Expr)
 
 	for _, capName := range ex.Captures {
-		c.addLocal(capName)
+		slot := c.addLocal(capName)
+		c.locals[slot].isCell = true
 	}
 	for _, p := range ex.Params {
-		c.addLocal(p.Name)
+		slot := c.addLocal(p.Name)
+		if c.captured[p.Name] {
+			c.locals[slot].isCell = true
+			lamFi.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			lamFi.Emit(bytecode.OpNewCell, 0, 0, line)
+			lamFi.Emit(bytecode.OpStoreLocal, slot, 0, line)
+		}
 	}
 	if ex.Expr != nil {
 		c.compileExpr(ex.Expr)
@@ -727,8 +772,9 @@ func (c *Compiler) compileLambda(ex *ir.Lambda) {
 	c.depth = savedDepth
 	c.inMethod = savedInMethod
 	c.loops = savedLoops
+	c.captured = savedCaptured
 
-	// Push captured values onto the enclosing frame's stack, then build the closure.
+	// Push captured cell references onto the enclosing frame's stack, then build the closure.
 	for _, capName := range ex.Captures {
 		slot, _ := c.resolveLocal(capName)
 		c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
@@ -752,6 +798,26 @@ func (c *Compiler) compileIncDec(ex *ir.IncDec) {
 	case *ir.VarRef:
 		slot, ok := c.resolveLocal(tgt.Name)
 		if !ok {
+			return
+		}
+		if c.locals[slot].isCell {
+			oldSlot := c.addLocal("")
+			newSlot := c.addLocal("")
+			c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			c.fn.Emit(bytecode.OpGetCell, 0, 0, line)
+			c.fn.Emit(bytecode.OpStoreLocal, oldSlot, 0, line)
+			c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+			c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+			c.fn.Emit(stepOp, 0, 0, line)
+			c.fn.Emit(bytecode.OpStoreLocal, newSlot, 0, line)
+			c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+			c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+			c.fn.Emit(bytecode.OpSetCell, 0, 0, line)
+			if ex.Prefix {
+				c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+			} else {
+				c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+			}
 			return
 		}
 		if ex.Prefix {

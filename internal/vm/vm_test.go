@@ -1034,3 +1034,39 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunMutableClosures(t *testing.T) {
+	src := `
+Func<int> MakeCounter(int start) {
+    var count = start;
+    return () => {
+        count++;
+        return count;
+    };
+}
+
+int main() {
+    var c1 = MakeCounter(10);
+    var c2 = MakeCounter(0);
+    println($"c1={c1()},{c1()} c2={c2()}");
+
+    var total = 0;
+    Func<int, void> add = n => {
+        total += n;
+    };
+    Func<int> get = () => total;
+    add(5);
+    add(7);
+    println($"total={total} get={get()}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "c1=11,12 c2=1\ntotal=12 get=12\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}
