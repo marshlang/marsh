@@ -181,3 +181,150 @@ int main() {
 		t.Errorf("expected dot completion on 'u.' to include 'Greet', got %v", compItems)
 	}
 }
+
+func TestLSPSemanticTokensAndNavigation(t *testing.T) {
+	var in, out bytes.Buffer
+	uri := PathToURI("/tmp/marsh_lsp_nav.mr")
+
+	src := `class User(pub string Name) {
+    pub string Greet(string prefix) => $"{prefix}, {Name}";
+}
+
+int main() {
+    var u = new User("Ada");
+    println(u.Greet("Hi"));
+    // use 
+    // u?.
+    // u.Greet("Hi", 
+    return 0;
+}
+`
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "textDocument/didOpen",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri, "text": src},
+		},
+	})
+	// 1: semanticTokens/full
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "textDocument/semanticTokens/full",
+		"params":  map[string]any{"textDocument": map[string]any{"uri": uri}},
+	})
+	// 2: definition on `Greet` in `u.Greet("Hi")` (line 6, char 15)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "textDocument/definition",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 6, "character": 15},
+		},
+	})
+	// 3: definition on local var `u` (line 6, char 12)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "textDocument/definition",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 6, "character": 12},
+		},
+	})
+	// 4: hover on `u.Greet` (line 6, char 15)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "textDocument/hover",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 6, "character": 15},
+		},
+	})
+	// 5: completion after `use ` (line 7, char 11)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "textDocument/completion",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 7, "character": 11},
+		},
+	})
+	// 6: completion after `u?.` (line 8, char 10)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "textDocument/completion",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 8, "character": 10},
+		},
+	})
+	// 7: signatureHelp inside `u.Greet("Hi", ` (line 9, char 21)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "textDocument/signatureHelp",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 9, "character": 21},
+		},
+	})
+	sendMsg(t, &in, map[string]any{"jsonrpc": "2.0", "method": "exit"})
+
+	if err := NewServer(&out).Serve(&in); err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+	msgs := readAllMsgs(t, out.Bytes())
+	if len(msgs) < 8 {
+		t.Fatalf("expected 8 messages, got %d", len(msgs))
+	}
+
+	// Semantic tokens must be non-empty and a multiple of 5.
+	semData := msgs[1]["result"].(map[string]any)["data"].([]any)
+	if len(semData) == 0 || len(semData)%5 != 0 {
+		t.Fatalf("expected non-empty semantic token 5-tuples, got len=%d", len(semData))
+	}
+
+	// Definition on u.Greet should jump to line 1.
+	defGreet := msgs[2]["result"].(map[string]any)
+	greetLine := int(defGreet["range"].(map[string]any)["start"].(map[string]any)["line"].(float64))
+	if greetLine != 1 {
+		t.Errorf("expected definition of u.Greet on line 1, got %d", greetLine)
+	}
+
+	// Definition on local var u should jump to line 5.
+	defU := msgs[3]["result"].(map[string]any)
+	uLine := int(defU["range"].(map[string]any)["start"].(map[string]any)["line"].(float64))
+	if uLine != 5 {
+		t.Errorf("expected definition of local var u on line 5, got %d", uLine)
+	}
+
+	// Hover on u.Greet should show method signature.
+	hoverGreet := msgs[4]["result"].(map[string]any)["contents"].(map[string]any)["value"].(string)
+	if !strings.Contains(hoverGreet, "Greet(string prefix)") {
+		t.Errorf("expected hover to contain 'Greet(string prefix)', got %q", hoverGreet)
+	}
+
+	// Completion after `u?.` should include Greet.
+	safeItems := msgs[6]["result"].(map[string]any)["items"].([]any)
+	foundGreet := false
+	for _, it := range safeItems {
+		if it.(map[string]any)["label"] == "Greet" {
+			foundGreet = true
+		}
+	}
+	if !foundGreet {
+		t.Errorf("expected safe-dot completion on 'u?.' to include 'Greet', got %v", safeItems)
+	}
+
+	// Signature help inside u.Greet("Hi", should return Greet signature.
+	sigRes := msgs[7]["result"].(map[string]any)
+	sigs := sigRes["signatures"].([]any)
+	if len(sigs) != 1 || !strings.Contains(sigs[0].(map[string]any)["label"].(string), "Greet(string prefix)") {
+		t.Errorf("expected Greet signatureHelp, got %v", sigRes)
+	}
+}

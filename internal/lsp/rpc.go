@@ -113,10 +113,12 @@ type Diagnostic struct {
 
 // CompletionItem represents a single autocomplete suggestion.
 type CompletionItem struct {
-	Label         string `json:"label"`
-	Kind          int    `json:"kind,omitempty"`
-	Detail        string `json:"detail,omitempty"`
-	Documentation string `json:"documentation,omitempty"`
+	Label            string `json:"label"`
+	Kind             int    `json:"kind,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+	Documentation    string `json:"documentation,omitempty"`
+	InsertText       string `json:"insertText,omitempty"`
+	InsertTextFormat int    `json:"insertTextFormat,omitempty"` // 1=PlainText, 2=Snippet
 }
 
 // CompletionList wraps autocomplete items.
@@ -152,6 +154,29 @@ type TextEdit struct {
 	NewText string `json:"newText"`
 }
 
+// ParameterInformation describes one parameter of a callable signature.
+type ParameterInformation struct {
+	Label string `json:"label"`
+}
+
+// SignatureInformation describes a callable signature for signatureHelp.
+type SignatureInformation struct {
+	Label      string                 `json:"label"`
+	Parameters []ParameterInformation `json:"parameters,omitempty"`
+}
+
+// SignatureHelp is the response to textDocument/signatureHelp.
+type SignatureHelp struct {
+	Signatures      []SignatureInformation `json:"signatures"`
+	ActiveSignature int                    `json:"activeSignature"`
+	ActiveParameter int                    `json:"activeParameter"`
+}
+
+// SemanticTokens is the response to textDocument/semanticTokens/full.
+type SemanticTokens struct {
+	Data []int `json:"data"`
+}
+
 // LSP SymbolKind constants (subset used by Marsh).
 const (
 	SymClass     = 5
@@ -168,13 +193,22 @@ const (
 	CompMethod   = 2
 	CompFunction = 3
 	CompField    = 5
+	CompVariable = 6
 	CompClass    = 7
 	CompIface    = 8
+	CompModule   = 9
 	CompProperty = 10
 	CompEnum     = 13
 	CompKeyword  = 14
+	CompSnippet  = 15
 	CompEnumMem  = 20
 	CompStruct   = 22
+)
+
+// InsertTextFormat constants.
+const (
+	InsertPlainText = 1
+	InsertSnippet   = 2
 )
 
 // URIToPath converts a file:// URI to a local filesystem path.

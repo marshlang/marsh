@@ -32,8 +32,47 @@ type docAnalysis struct {
 	diagnostics []Diagnostic
 	symbols     []symInfo
 	byName      map[string]symInfo
-	members     map[string][]symInfo // type name -> members / variants
-	varTypes    map[string]string    // simple local/param/field name -> type name
+	members     map[string][]symInfo            // type name -> members / variants
+	varTypes    map[string]string               // simple local/param/field name -> type name
+	params      map[string]bool                 // parameter names for semantic highlighting
+	localSyms   map[string]symInfo              // local vars/params for hover, go-to-def, completion
+	signatures  map[string]SignatureInformation // callable name or "Type.Method" -> signature
+	absFiles    map[string]string               // displayPath -> absolute path
+}
+
+func (a *docAnalysis) resolveReceiverType(recv string) string {
+	if recv == "" {
+		return ""
+	}
+	if _, ok := a.members[recv]; ok {
+		return recv
+	}
+	if _, ok := builtinTypeMethods[recv]; ok {
+		return recv
+	}
+	if tName, ok := a.varTypes[recv]; ok {
+		return tName
+	}
+	return ""
+}
+
+func (a *docAnalysis) declURI(file string) string {
+	if file == "" {
+		return a.uri
+	}
+	if abs, ok := a.absFiles[file]; ok {
+		return PathToURI(abs)
+	}
+	return PathToURI(file)
+}
+
+var stdModules = []string{
+	"std.math",
+	"std.string",
+	"std.path",
+	"std.collections",
+	"std.json",
+	"std.testing",
 }
 
 type builtinDoc struct {
@@ -148,16 +187,32 @@ func spanToRange(sp token.Span, length int) Range {
 func (s *Server) analyze(uri, src string) *docAnalysis {
 	path := URIToPath(uri)
 	res := &docAnalysis{
-		uri:      uri,
-		path:     path,
-		src:      src,
-		byName:   make(map[string]symInfo),
-		members:  make(map[string][]symInfo),
-		varTypes: make(map[string]string),
+		uri:        uri,
+		path:       path,
+		src:        src,
+		byName:     make(map[string]symInfo),
+		members:    make(map[string][]symInfo),
+		varTypes:   make(map[string]string),
+		params:     make(map[string]bool),
+		localSyms:  make(map[string]symInfo),
+		signatures: make(map[string]SignatureInformation),
+		absFiles:   make(map[string]string),
+	}
+
+	// Register built-in function and method signatures.
+	for _, fn := range builtinFuncs {
+		res.signatures[fn.label] = buildSigInfo(fn.detail)
+	}
+	for tName, methods := range builtinTypeMethods {
+		for _, m := range methods {
+			if m.Kind == CompMethod {
+				res.signatures[tName+"."+m.Label] = buildSigInfo(m.Detail)
+			}
+		}
 	}
 
 	// Load entry file + transitive imports using in-memory buffer where open.
-	merged, diags := s.loadWithOverlays(path, src)
+	merged, diags := s.loadWithOverlays(path, src, res.absFiles)
 	res.diagnostics = append(res.diagnostics, diags...)
 	if merged == nil {
 		return res
@@ -188,11 +243,12 @@ func (s *Server) analyze(uri, src string) *docAnalysis {
 	return res
 }
 
-func (s *Server) loadWithOverlays(entryPath, entrySrc string) (*ast.File, []Diagnostic) {
+func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[string]string) (*ast.File, []Diagnostic) {
 	absEntry, err := filepath.Abs(entryPath)
 	if err != nil {
 		absEntry = entryPath
 	}
+	absFiles[entryPath] = absEntry
 	rootDir := filepath.Dir(absEntry)
 	states := make(map[string]int) // 0=unvisited, 1=visiting, 2=visited
 	var decls []ast.Decl
@@ -206,6 +262,7 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string) (*ast.File, []Diag
 			return
 		}
 		states[absPath] = 1
+		absFiles[displayPath] = absPath
 
 		var src string
 		if absPath == absEntry {
@@ -370,9 +427,26 @@ func formatParams(params []ast.Param) string {
 	return strings.Join(parts, ", ")
 }
 
+func buildSigInfo(label string) SignatureInformation {
+	info := SignatureInformation{Label: label}
+	open := strings.IndexByte(label, '(')
+	close := strings.LastIndexByte(label, ')')
+	if open < 0 || close <= open+1 {
+		return info
+	}
+	raw := label[open+1 : close]
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			info.Parameters = append(info.Parameters, ParameterInformation{Label: p})
+		}
+	}
+	return info
+}
+
 func (a *docAnalysis) indexDecl(decl ast.Decl) {
 	sp := decl.GetSpan()
-	uri := PathToURI(sp.File)
+	uri := a.declURI(sp.File)
 	switch d := decl.(type) {
 	case *ast.EnumDecl:
 		prefix := "enum "
@@ -409,15 +483,17 @@ func (a *docAnalysis) indexDecl(decl ast.Decl) {
 		a.symbols = append(a.symbols, info)
 		a.byName[d.Name] = info
 		for _, m := range d.Methods {
+			detail := fmt.Sprintf("%s %s(%s)", formatTypeRef(m.ReturnType), m.Name, formatParams(m.Params))
 			mi := symInfo{
 				Name:      m.Name,
-				Detail:    fmt.Sprintf("%s %s(%s)", formatTypeRef(m.ReturnType), m.Name, formatParams(m.Params)),
+				Detail:    detail,
 				Kind:      CompMethod,
 				SymKind:   SymMethod,
 				OwnerType: d.Name,
 				Location:  Location{URI: uri, Range: spanToRange(m.Span, len(m.Name))},
 			}
 			a.members[d.Name] = append(a.members[d.Name], mi)
+			a.signatures[d.Name+"."+m.Name] = buildSigInfo(detail)
 		}
 	case *ast.ClassDecl:
 		kind := CompClass
@@ -473,9 +549,10 @@ func (a *docAnalysis) indexDecl(decl ast.Decl) {
 			a.members[d.Name] = append(a.members[d.Name], pi)
 		}
 		for _, m := range d.Methods {
+			detail := fmt.Sprintf("%s %s(%s)", formatTypeRef(m.ReturnType), m.Name, formatParams(m.Params))
 			mi := symInfo{
 				Name:      m.Name,
-				Detail:    fmt.Sprintf("%s %s(%s)", formatTypeRef(m.ReturnType), m.Name, formatParams(m.Params)),
+				Detail:    detail,
 				Kind:      CompMethod,
 				SymKind:   SymMethod,
 				OwnerType: d.Name,
@@ -483,67 +560,124 @@ func (a *docAnalysis) indexDecl(decl ast.Decl) {
 				Location:  Location{URI: uri, Range: spanToRange(m.Span, len(m.Name))},
 			}
 			a.members[d.Name] = append(a.members[d.Name], mi)
+			a.signatures[d.Name+"."+m.Name] = buildSigInfo(detail)
 			for _, p := range m.Params {
+				a.params[p.Name] = true
+				tStr := formatTypeRef(p.Type)
 				if p.Type != nil {
 					a.varTypes[p.Name] = p.Type.Name
 				}
+				if sp.File == a.path || sp.File == "" {
+					a.localSyms[p.Name] = symInfo{
+						Name:     p.Name,
+						Detail:   fmt.Sprintf("%s %s", tStr, p.Name),
+						Kind:     CompVariable,
+						Location: Location{URI: uri, Range: spanToRange(p.Span, len(p.Name))},
+					}
+				}
 			}
-			a.indexBlockVars(m.Body)
+			if sp.File == a.path || sp.File == "" {
+				a.indexBlockVars(uri, m.Body)
+			}
 		}
 	case *ast.FuncDecl:
+		detail := fmt.Sprintf("%s %s(%s)", formatTypeRef(d.ReturnType), d.Name, formatParams(d.Params))
 		info := symInfo{
 			Name:     d.Name,
-			Detail:   fmt.Sprintf("%s %s(%s)", formatTypeRef(d.ReturnType), d.Name, formatParams(d.Params)),
+			Detail:   detail,
 			Kind:     CompFunction,
 			SymKind:  SymFunction,
 			Location: Location{URI: uri, Range: spanToRange(sp, len(d.Name))},
 		}
 		a.symbols = append(a.symbols, info)
 		a.byName[d.Name] = info
+		a.signatures[d.Name] = buildSigInfo(detail)
 		for _, p := range d.Params {
+			a.params[p.Name] = true
+			tStr := formatTypeRef(p.Type)
 			if p.Type != nil {
 				a.varTypes[p.Name] = p.Type.Name
 			}
+			if sp.File == a.path || sp.File == "" {
+				a.localSyms[p.Name] = symInfo{
+					Name:     p.Name,
+					Detail:   fmt.Sprintf("%s %s", tStr, p.Name),
+					Kind:     CompVariable,
+					Location: Location{URI: uri, Range: spanToRange(p.Span, len(p.Name))},
+				}
+			}
 		}
-		a.indexBlockVars(d.Body)
+		if sp.File == a.path || sp.File == "" {
+			a.indexBlockVars(uri, d.Body)
+		}
 	}
 }
 
-func (a *docAnalysis) indexBlockVars(b *ast.BlockStmt) {
+func (a *docAnalysis) indexBlockVars(uri string, b *ast.BlockStmt) {
 	if b == nil {
 		return
 	}
 	for _, st := range b.Stmts {
 		switch s := st.(type) {
 		case *ast.VarDeclStmt:
+			tName := ""
 			if s.Type != nil {
-				a.varTypes[s.Name] = s.Type.Name
+				tName = s.Type.Name
 			} else if n, ok := s.Init.(*ast.NewExpr); ok && n.Type != nil {
-				a.varTypes[s.Name] = n.Type.Name
+				tName = n.Type.Name
 			} else if _, ok := s.Init.(*ast.ListLit); ok {
-				a.varTypes[s.Name] = "List"
+				tName = "List"
 			} else if _, ok := s.Init.(*ast.MapLit); ok {
-				a.varTypes[s.Name] = "Map"
+				tName = "Map"
 			} else if _, ok := s.Init.(*ast.StringLit); ok {
-				a.varTypes[s.Name] = "string"
+				tName = "string"
 			} else if _, ok := s.Init.(*ast.InterpStringExpr); ok {
-				a.varTypes[s.Name] = "string"
+				tName = "string"
+			} else if _, ok := s.Init.(*ast.IntLit); ok {
+				tName = "int"
+			} else if _, ok := s.Init.(*ast.FloatLit); ok {
+				tName = "float"
+			} else if _, ok := s.Init.(*ast.BoolLit); ok {
+				tName = "bool"
+			} else if _, ok := s.Init.(*ast.CharLit); ok {
+				tName = "char"
 			} else if _, ok := s.Init.(*ast.SpawnExpr); ok {
-				a.varTypes[s.Name] = "Task"
+				tName = "Task"
+			}
+			if tName != "" {
+				a.varTypes[s.Name] = tName
+			}
+			detail := "var " + s.Name
+			if s.Type != nil {
+				detail = formatTypeRef(s.Type) + " " + s.Name
+			} else if tName != "" {
+				detail = tName + " " + s.Name
+			}
+			a.localSyms[s.Name] = symInfo{
+				Name:     s.Name,
+				Detail:   detail,
+				Kind:     CompVariable,
+				Location: Location{URI: uri, Range: spanToRange(s.Span, len(s.Name))},
 			}
 		case *ast.BlockStmt:
-			a.indexBlockVars(s)
+			a.indexBlockVars(uri, s)
 		case *ast.IfStmt:
-			a.indexBlockVars(s.Then)
+			a.indexBlockVars(uri, s.Then)
 			if blk, ok := s.Else.(*ast.BlockStmt); ok {
-				a.indexBlockVars(blk)
+				a.indexBlockVars(uri, blk)
 			}
 		case *ast.WhileStmt:
-			a.indexBlockVars(s.Body)
+			a.indexBlockVars(uri, s.Body)
 		case *ast.ForStmt:
-			a.indexBlockVars(s.Body)
+			a.indexBlockVars(uri, s.Body)
 		case *ast.ForEachStmt:
-			a.indexBlockVars(s.Body)
+			a.localSyms[s.Name] = symInfo{
+				Name:     s.Name,
+				Detail:   "var " + s.Name,
+				Kind:     CompVariable,
+				Location: Location{URI: uri, Range: spanToRange(s.Span, len(s.Name))},
+			}
+			a.indexBlockVars(uri, s.Body)
 		}
 	}
 }

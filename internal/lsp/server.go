@@ -62,6 +62,16 @@ func (s *Server) handle(req *Request) bool {
 				"definitionProvider":         true,
 				"documentSymbolProvider":     true,
 				"documentFormattingProvider": true,
+				"signatureHelpProvider": map[string]any{
+					"triggerCharacters": []string{"(", ","},
+				},
+				"semanticTokensProvider": map[string]any{
+					"legend": map[string]any{
+						"tokenTypes":     semanticTokenTypes,
+						"tokenModifiers": semanticTokenModifiers,
+					},
+					"full": true,
+				},
 			},
 			"serverInfo": map[string]any{
 				"name":    "marshd",
@@ -139,6 +149,10 @@ func (s *Server) handle(req *Request) bool {
 		s.reply(req.ID, s.handleDocumentSymbol(req.Params))
 	case "textDocument/formatting":
 		s.reply(req.ID, s.handleFormatting(req.Params))
+	case "textDocument/signatureHelp":
+		s.reply(req.ID, s.handleSignatureHelp(req.Params))
+	case "textDocument/semanticTokens/full":
+		s.reply(req.ID, s.handleSemanticTokensFull(req.Params))
 	default:
 		if len(req.ID) > 0 {
 			s.reply(req.ID, nil)
@@ -192,12 +206,29 @@ func (s *Server) handleCompletion(params json.RawMessage) CompletionList {
 		s.analyses[p.TextDocument.URI] = a
 	}
 
-	// Dot completion: `receiver.`
+	// `use ` module completion.
+	line := lineAt(src, p.Position.Line)
+	prefix := line
+	if p.Position.Character < len(line) {
+		prefix = line[:p.Position.Character]
+	}
+	if strings.HasPrefix(strings.TrimSpace(prefix), "use ") {
+		items := make([]CompletionItem, 0, len(stdModules))
+		for _, mod := range stdModules {
+			items = append(items, CompletionItem{Label: mod, Kind: CompModule, Detail: "standard library module"})
+		}
+		return CompletionList{Items: items}
+	}
+
+	// Dot or safe-dot completion: `receiver.` or `receiver?.`
 	if recv, ok := receiverBeforeDot(src, p.Position); ok {
 		return CompletionList{Items: s.dotCompletions(a, recv)}
 	}
 
-	items := make([]CompletionItem, 0, len(marshKeywords)+len(marshTypes)+len(builtinFuncs)+len(a.symbols))
+	items := make([]CompletionItem, 0, len(marshKeywords)+len(marshTypes)+len(builtinFuncs)+len(a.symbols)+len(a.localSyms)+len(marshSnippets))
+	for _, sn := range marshSnippets {
+		items = append(items, sn)
+	}
 	for _, kw := range marshKeywords {
 		items = append(items, CompletionItem{Label: kw, Kind: CompKeyword})
 	}
@@ -210,7 +241,20 @@ func (s *Server) handleCompletion(params json.RawMessage) CompletionList {
 	for _, sym := range a.symbols {
 		items = append(items, CompletionItem{Label: sym.Name, Kind: sym.Kind, Detail: sym.Detail})
 	}
+	for _, sym := range a.localSyms {
+		items = append(items, CompletionItem{Label: sym.Name, Kind: sym.Kind, Detail: sym.Detail})
+	}
 	return CompletionList{Items: items}
+}
+
+var marshSnippets = []CompletionItem{
+	{Label: "if", Kind: CompSnippet, Detail: "if statement", InsertText: "if (${1:cond}) {\n\t$0\n}", InsertTextFormat: InsertSnippet},
+	{Label: "foreach", Kind: CompSnippet, Detail: "foreach loop", InsertText: "foreach (var ${1:item} in ${2:items}) {\n\t$0\n}", InsertTextFormat: InsertSnippet},
+	{Label: "forrange", Kind: CompSnippet, Detail: "range loop", InsertText: "foreach (var ${1:i} in ${2:0}..${3:n}) {\n\t$0\n}", InsertTextFormat: InsertSnippet},
+	{Label: "match", Kind: CompSnippet, Detail: "match expression", InsertText: "match (${1:expr}) {\n\t${2:pattern} => ${3:value},\n\t_ => $0,\n}", InsertTextFormat: InsertSnippet},
+	{Label: "class", Kind: CompSnippet, Detail: "class declaration", InsertText: "class ${1:Name} {\n\t$0\n}", InsertTextFormat: InsertSnippet},
+	{Label: "record", Kind: CompSnippet, Detail: "record declaration", InsertText: "record ${1:Name}(${2:int x});", InsertTextFormat: InsertSnippet},
+	{Label: "defer", Kind: CompSnippet, Detail: "defer block", InsertText: "defer {\n\t$0\n}", InsertTextFormat: InsertSnippet},
 }
 
 func (s *Server) dotCompletions(a *docAnalysis, recv string) []CompletionItem {
@@ -222,6 +266,7 @@ func (s *Server) dotCompletions(a *docAnalysis, recv string) []CompletionItem {
 		for _, m := range mems {
 			items = append(items, CompletionItem{Label: m.Name, Kind: m.Kind, Detail: m.Detail})
 		}
+		return items
 	}
 	if tName, ok := a.varTypes[recv]; ok {
 		if bt, ok := builtinTypeMethods[tName]; ok {
@@ -253,12 +298,37 @@ func (s *Server) handleHover(params json.RawMessage) *Hover {
 	if word == "" {
 		return nil
 	}
+	a := s.analyses[p.TextDocument.URI]
+	if a != nil {
+		// Receiver-aware hover: `recv.member`
+		if recv, ok := receiverForWordAt(src, p.Position); ok {
+			if tName := a.resolveReceiverType(recv); tName != "" {
+				if mems, ok := a.members[tName]; ok {
+					for _, m := range mems {
+						if m.Name == word {
+							return &Hover{Contents: MarkupContent{Kind: "markdown", Value: "```marsh\n" + m.Detail + "\n```"}}
+						}
+					}
+				}
+				if bt, ok := builtinTypeMethods[tName]; ok {
+					for _, m := range bt {
+						if m.Label == word {
+							return &Hover{Contents: MarkupContent{Kind: "markdown", Value: "```marsh\n" + m.Detail + "\n```"}}
+						}
+					}
+				}
+			}
+		}
+	}
 	for _, fn := range builtinFuncs {
 		if fn.label == word {
 			return &Hover{Contents: MarkupContent{Kind: "markdown", Value: "```marsh\n" + fn.detail + "\n```"}}
 		}
 	}
-	if a := s.analyses[p.TextDocument.URI]; a != nil {
+	if a != nil {
+		if sym, ok := a.localSyms[word]; ok {
+			return &Hover{Contents: MarkupContent{Kind: "markdown", Value: "```marsh\n" + sym.Detail + "\n```"}}
+		}
 		if sym, ok := a.byName[word]; ok {
 			return &Hover{Contents: MarkupContent{Kind: "markdown", Value: "```marsh\n" + sym.Detail + "\n```"}}
 		}
@@ -281,21 +351,101 @@ func (s *Server) handleDefinition(params json.RawMessage) *Location {
 	if word == "" {
 		return nil
 	}
-	if a := s.analyses[p.TextDocument.URI]; a != nil {
-		if sym, ok := a.byName[word]; ok {
-			loc := sym.Location
-			return &loc
-		}
-		for _, mems := range a.members {
-			for _, m := range mems {
-				if m.Name == word {
-					loc := m.Location
-					return &loc
+	a := s.analyses[p.TextDocument.URI]
+	if a == nil {
+		return nil
+	}
+	// Receiver-aware definition: `recv.member`
+	if recv, ok := receiverForWordAt(src, p.Position); ok {
+		if tName := a.resolveReceiverType(recv); tName != "" {
+			if mems, ok := a.members[tName]; ok {
+				for _, m := range mems {
+					if m.Name == word {
+						loc := m.Location
+						return &loc
+					}
 				}
 			}
 		}
 	}
+	if sym, ok := a.localSyms[word]; ok {
+		loc := sym.Location
+		return &loc
+	}
+	if sym, ok := a.byName[word]; ok {
+		loc := sym.Location
+		return &loc
+	}
+	for _, mems := range a.members {
+		for _, m := range mems {
+			if m.Name == word {
+				loc := m.Location
+				return &loc
+			}
+		}
+	}
 	return nil
+}
+
+func (s *Server) handleSignatureHelp(params json.RawMessage) *SignatureHelp {
+	var p struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position Position `json:"position"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return nil
+	}
+	src := s.docs[p.TextDocument.URI]
+	a := s.analyses[p.TextDocument.URI]
+	if a == nil {
+		a = s.analyze(p.TextDocument.URI, src)
+		s.analyses[p.TextDocument.URI] = a
+	}
+	recv, name, activeParam, ok := callContextAt(src, p.Position)
+	if !ok {
+		return nil
+	}
+	var sig SignatureInformation
+	var found bool
+	if recv != "" {
+		if tName := a.resolveReceiverType(recv); tName != "" {
+			sig, found = a.signatures[tName+"."+name]
+		}
+	}
+	if !found {
+		sig, found = a.signatures[name]
+	}
+	if !found {
+		return nil
+	}
+	if len(sig.Parameters) > 0 && activeParam >= len(sig.Parameters) {
+		activeParam = len(sig.Parameters) - 1
+	}
+	return &SignatureHelp{
+		Signatures:      []SignatureInformation{sig},
+		ActiveSignature: 0,
+		ActiveParameter: activeParam,
+	}
+}
+
+func (s *Server) handleSemanticTokensFull(params json.RawMessage) SemanticTokens {
+	var p struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return SemanticTokens{Data: []int{}}
+	}
+	src := s.docs[p.TextDocument.URI]
+	a := s.analyses[p.TextDocument.URI]
+	if a == nil {
+		a = s.analyze(p.TextDocument.URI, src)
+		s.analyses[p.TextDocument.URI] = a
+	}
+	return buildSemanticTokens(URIToPath(p.TextDocument.URI), src, a)
 }
 
 func (s *Server) handleDocumentSymbol(params json.RawMessage) []DocumentSymbol {
@@ -426,6 +576,9 @@ func receiverBeforeDot(src string, pos Position) (string, bool) {
 		return "", false
 	}
 	end := col - 1
+	if end > 0 && line[end-1] == '?' {
+		end--
+	}
 	start := end
 	for start > 0 && isWordChar(rune(line[start-1])) {
 		start--
@@ -434,4 +587,91 @@ func receiverBeforeDot(src string, pos Position) (string, bool) {
 		return "", false
 	}
 	return line[start:end], true
+}
+
+func receiverForWordAt(src string, pos Position) (string, bool) {
+	line := lineAt(src, pos.Line)
+	if pos.Character < 0 || pos.Character > len(line) {
+		return "", false
+	}
+	start := pos.Character
+	for start > 0 && isWordChar(rune(line[start-1])) {
+		start--
+	}
+	if start == 0 || line[start-1] != '.' {
+		return "", false
+	}
+	end := start - 1
+	if end > 0 && line[end-1] == '?' {
+		end--
+	}
+	rStart := end
+	for rStart > 0 && isWordChar(rune(line[rStart-1])) {
+		rStart--
+	}
+	if rStart == end {
+		return "", false
+	}
+	return line[rStart:end], true
+}
+
+// callContextAt walks backward on the current line to find the enclosing
+// call expression `callee(` or `recv.callee(` and the 0-based active parameter index.
+func callContextAt(src string, pos Position) (recv, name string, activeParam int, ok bool) {
+	line := lineAt(src, pos.Line)
+	col := pos.Character
+	if col > len(line) {
+		col = len(line)
+	}
+	depth := 0
+	commas := 0
+	openIdx := -1
+	for i := col - 1; i >= 0; i-- {
+		switch line[i] {
+		case ')':
+			depth++
+		case '(':
+			if depth == 0 {
+				openIdx = i
+			} else {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				commas++
+			}
+		}
+		if openIdx >= 0 {
+			break
+		}
+	}
+	if openIdx <= 0 {
+		return "", "", 0, false
+	}
+	end := openIdx
+	for end > 0 && line[end-1] == ' ' {
+		end--
+	}
+	start := end
+	for start > 0 && isWordChar(rune(line[start-1])) {
+		start--
+	}
+	if start == end {
+		return "", "", 0, false
+	}
+	name = line[start:end]
+	if start > 0 && line[start-1] == '.' {
+		rEnd := start - 1
+		if rEnd > 0 && line[rEnd-1] == '?' {
+			rEnd--
+		}
+		rStart := rEnd
+		for rStart > 0 && isWordChar(rune(line[rStart-1])) {
+			rStart--
+		}
+		if rStart < rEnd {
+			recv = line[rStart:rEnd]
+		}
+	}
+	return recv, name, commas, true
 }
