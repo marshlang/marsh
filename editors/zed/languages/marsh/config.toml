@@ -1,4 +1,5 @@
 name = "Marsh"
+grammar = "c_sharp"
 path_suffixes = ["mr"]
 line_comments = ["// "]
 block_comment = ["/* ", " */"]
