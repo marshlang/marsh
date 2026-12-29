@@ -615,8 +615,21 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 	c.curModule = d.Span.File
 	cls := c.modClasses[d.Span.File][d.Name]
 
-	// Resolve base class and interfaces.
+	// Resolve base class and interfaces (including generic bases like Iterable<T>).
 	for _, b := range d.Bases {
+		if len(b.TypeArgs) > 0 {
+			bt := c.resolveType(b)
+			if bt.Kind == ir.TypeClass {
+				if cls.Base != nil {
+					c.addError(b.Span, "class '%s' cannot inherit from multiple classes", cls.Name)
+					continue
+				}
+				cls.Base = c.prog.Classes[bt.Name]
+			} else if bt.Kind == ir.TypeInterface {
+				cls.Interfaces = append(cls.Interfaces, c.prog.Interfaces[bt.Name])
+			}
+			continue
+		}
 		if baseCls, ok := c.lookupClassScoped(b.Module, b.Name); ok {
 			if cls.Base != nil {
 				c.addError(b.Span, "class '%s' cannot inherit from multiple classes", cls.Name)
@@ -1059,6 +1072,17 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 			elemT = ir.Char
 		case ir.TypeMap:
 			elemT = iter.ExprType().Key
+		case ir.TypeClass, ir.TypeInterface:
+			if elem, ok := c.resolveIterableElemType(iter.ExprType()); ok {
+				feScope := newScope(sc)
+				feScope.define(st.Name, elem)
+				c.loopDepth++
+				body := c.checkBlock(st.Body, feScope)
+				c.loopDepth--
+				return &ir.ForEach{Span: st.Span, Name: st.Name, ElemType: elem, Iterable: iter, UseIterator: true, Body: body}
+			}
+			c.addError(st.Iterable.GetSpan(), "type '%s' is not iterable (expected Iter() returning an iterator with Next() -> T?)", iter.ExprType())
+			elemT = ir.Invalid
 		case ir.TypeInvalid:
 			elemT = ir.Invalid
 		default:
@@ -2244,6 +2268,53 @@ func stmtAlwaysTerminates(s ir.Stmt) bool {
 	default:
 		return false
 	}
+}
+
+func (c *Checker) resolveIterableElemType(t *ir.Type) (*ir.Type, bool) {
+	var iterRet *ir.Type
+	switch t.Kind {
+	case ir.TypeClass:
+		cls := c.prog.Classes[t.Name]
+		m := c.lookupMethodInHierarchy(cls, "Iter")
+		if m == nil || len(m.Params) != 0 {
+			return nil, false
+		}
+		iterRet = m.ReturnType
+	case ir.TypeInterface:
+		iface := c.prog.Interfaces[t.Name]
+		sig, ok := iface.Methods["Iter"]
+		if !ok || len(sig.Params) != 0 {
+			return nil, false
+		}
+		iterRet = sig.ReturnType
+	default:
+		return nil, false
+	}
+
+	var nextRet *ir.Type
+	switch iterRet.Kind {
+	case ir.TypeClass:
+		cls := c.prog.Classes[iterRet.Name]
+		m := c.lookupMethodInHierarchy(cls, "Next")
+		if m == nil || len(m.Params) != 0 {
+			return nil, false
+		}
+		nextRet = m.ReturnType
+	case ir.TypeInterface:
+		iface := c.prog.Interfaces[iterRet.Name]
+		sig, ok := iface.Methods["Next"]
+		if !ok || len(sig.Params) != 0 {
+			return nil, false
+		}
+		nextRet = sig.ReturnType
+	default:
+		return nil, false
+	}
+
+	if nextRet.Kind == ir.TypeNullable {
+		return nextRet.Elem, true
+	}
+	return nextRet, true
 }
 
 func (c *Checker) lookupMethodInHierarchy(cls *ir.Class, name string) *ir.Method {

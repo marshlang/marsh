@@ -343,6 +343,41 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 			c.endScope()
 			return
 		}
+		if st.UseIterator {
+			itSlot := c.addLocal("")
+			c.compileExpr(st.Iterable)
+			iterIdx := c.fn.AddConst(bytecode.StringValue("Iter"))
+			c.fn.Emit(bytecode.OpCallMethod, iterIdx, 1, line)
+			c.fn.Emit(bytecode.OpStoreLocal, itSlot, 0, line)
+
+			condPos := len(c.fn.Code)
+			elemSlot := c.addLocal(st.Name)
+			nextIdx := c.fn.AddConst(bytecode.StringValue("Next"))
+			c.fn.Emit(bytecode.OpLoadLocal, itSlot, 0, line)
+			c.fn.Emit(bytecode.OpCallMethod, nextIdx, 1, line)
+			c.fn.Emit(bytecode.OpStoreLocal, elemSlot, 0, line)
+
+			c.fn.Emit(bytecode.OpLoadLocal, elemSlot, 0, line)
+			c.fn.Emit(bytecode.OpNull, 0, 0, line)
+			c.fn.Emit(bytecode.OpEq, 0, 0, line)
+			jumpBody := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+			c.fn.Code[jumpBody].A = len(c.fn.Code)
+
+			c.loops = append(c.loops, loopCtx{continueTarget: condPos})
+			c.compileBlock(st.Body)
+			c.fn.Emit(bytecode.OpJump, condPos, 0, line)
+
+			end := len(c.fn.Code)
+			c.fn.Code[jumpEnd].A = end
+			loop := c.loops[len(c.loops)-1]
+			c.loops = c.loops[:len(c.loops)-1]
+			for _, p := range loop.breakPatches {
+				c.fn.Code[p].A = end
+			}
+			c.endScope()
+			return
+		}
 		iterSlot := c.addLocal("")
 		c.compileExpr(st.Iterable)
 		if st.Iterable.ExprType().Kind == ir.TypeMap {

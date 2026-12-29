@@ -1228,3 +1228,55 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunCustomIterable(t *testing.T) {
+	src := `
+interface Iterator<T> {
+    T? Next();
+}
+
+interface Iterable<T> {
+    Iterator<T> Iter();
+}
+
+class CountIter(priv int cur, priv int end) : Iterator<int> {
+    pub int? Next() {
+        if cur >= end {
+            return null;
+        }
+        var val = cur;
+        cur++;
+        return val;
+    }
+}
+
+class CountRange(priv int start, priv int end) : Iterable<int> {
+    pub Iterator<int> Iter() {
+        return new CountIter(start, end);
+    }
+}
+
+int main() {
+    var out = "";
+    foreach var n in new CountRange(1, 6) {
+        if n == 3 {
+            continue;
+        }
+        if n == 5 {
+            break;
+        }
+        out = $"{out}{n},";
+    }
+    println(out);
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "1,2,4,\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}
