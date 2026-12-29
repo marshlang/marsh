@@ -1058,8 +1058,10 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 			return &ir.Return{Span: st.Span}
 		}
 		val := c.checkExprExpected(st.Value, sc, expected)
-		if expected != nil && !c.isAssignable(expected, val.ExprType()) {
-			c.addError(st.Span, "cannot return '%s', expected '%s'", val.ExprType(), expected)
+		if expected != nil && !c.isAssignableExpr(expected, val) {
+			if c.curRetType == nil || c.curRetType.Kind != ir.TypeErrorUnion || !c.isAssignable(c.curRetType, val.ExprType()) {
+				c.addError(st.Span, "cannot return '%s', expected '%s'", val.ExprType(), expected)
+			}
 		}
 		return &ir.Return{Span: st.Span, Value: val}
 	case *ast.FailStmt:
@@ -1225,6 +1227,23 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		right := c.checkExpr(ex.Right, sc)
 		out := &ir.Binary{Left: left, Op: ex.Op, Right: right}
 		out.Span = ex.Span
+		if ex.Op == token.COALESCE {
+			lt := left.ExprType()
+			if lt.Kind == ir.TypeNullable {
+				if !c.isAssignableExpr(lt.Elem, right) {
+					c.addError(ex.Span, "operator '??' right operand '%s' is not assignable to '%s'", right.ExprType(), lt.Elem)
+				}
+				out.Type = lt.Elem
+				return out
+			}
+			if lt.Kind == ir.TypeNull {
+				out.Type = right.ExprType()
+				return out
+			}
+			c.addError(ex.Span, "operator '??' requires a nullable left operand T?, got '%s'", lt)
+			out.Type = ir.Invalid
+			return out
+		}
 		out.Type = c.checkBinaryType(ex.Span, ex.Op, left.ExprType(), right.ExprType())
 		return out
 	case *ast.IsExpr:
