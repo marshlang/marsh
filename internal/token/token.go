@@ -47,6 +47,7 @@ const (
 	RETURN
 	FAIL
 	DEFER
+	SPAWN
 	OR
 	USE
 	AS
@@ -137,6 +138,7 @@ var typeNames = map[Type]string{
 	RETURN:       "return",
 	FAIL:         "fail",
 	DEFER:        "defer",
+	SPAWN:        "spawn",
 	OR:           "or",
 	USE:          "use",
 	AS:           "as",
@@ -220,6 +222,7 @@ var keywords = map[string]Type{
 	"return":    RETURN,
 	"fail":      FAIL,
 	"defer":     DEFER,
+	"spawn":     SPAWN,
 	"or":        OR,
 	"use":       USE,
 	"as":        AS,

@@ -68,6 +68,10 @@ func walkExprCaptures(e ir.Expr, out map[string]bool) {
 		for _, name := range ex.Captures {
 			out[name] = true
 		}
+	case *ir.Spawn:
+		for _, name := range ex.Captures {
+			out[name] = true
+		}
 	case *ir.FieldRef:
 		walkExprCaptures(ex.Object, out)
 	case *ir.InterpString:

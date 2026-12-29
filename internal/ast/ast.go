@@ -593,3 +593,13 @@ type LambdaExpr struct {
 
 func (*LambdaExpr) exprNode()           {}
 func (e *LambdaExpr) GetSpan() token.Span { return e.Span }
+
+// SpawnExpr represents `spawn { ... }` or `spawn expr`.
+type SpawnExpr struct {
+	Span token.Span
+	Expr Expr
+	Body *BlockStmt
+}
+
+func (*SpawnExpr) exprNode()           {}
+func (e *SpawnExpr) GetSpan() token.Span { return e.Span }

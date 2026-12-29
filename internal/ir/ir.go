@@ -28,6 +28,8 @@ const (
 	TypeMap
 	TypeTuple
 	TypeFunc
+	TypeTask
+	TypeChan
 	TypeNullable
 	TypeErrorUnion
 )
@@ -76,6 +78,14 @@ func NewTuple(elems []*Type) *Type {
 	return &Type{Kind: TypeTuple, Name: "Tuple", Tuple: elems}
 }
 
+func NewTask(elem *Type) *Type {
+	return &Type{Kind: TypeTask, Name: "Task", Elem: elem}
+}
+
+func NewChan(elem *Type) *Type {
+	return &Type{Kind: TypeChan, Name: "Chan", Elem: elem}
+}
+
 func NewNullable(elem *Type) *Type {
 	if elem.Kind == TypeNullable {
 		return elem
@@ -109,6 +119,10 @@ func (t *Type) String() string {
 			parts[i] = e.String()
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
+	case TypeTask:
+		return fmt.Sprintf("Task<%s>", t.Elem.String())
+	case TypeChan:
+		return fmt.Sprintf("Chan<%s>", t.Elem.String())
 	case TypeNullable:
 		return t.Elem.String() + "?"
 	case TypeErrorUnion:
@@ -137,7 +151,7 @@ func (t *Type) Equal(other *Type) bool {
 		return false
 	}
 	switch t.Kind {
-	case TypeList, TypeNullable:
+	case TypeList, TypeNullable, TypeTask, TypeChan:
 		return t.Elem.Equal(other.Elem)
 	case TypeMap:
 		return t.Key.Equal(other.Key) && t.Val.Equal(other.Val)
@@ -541,6 +555,13 @@ type Call struct {
 type Lambda struct {
 	baseExpr
 	Params   []Param
+	Captures []string
+	Expr     Expr
+	Body     *Block
+}
+
+type Spawn struct {
+	baseExpr
 	Captures []string
 	Expr     Expr
 	Body     *Block

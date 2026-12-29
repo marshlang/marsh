@@ -1451,3 +1451,37 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunSpawnAndChannels(t *testing.T) {
+	src := `
+int main() {
+    var job = spawn {
+        return 21 * 2;
+    };
+    println($"job={job.Await()}");
+
+    var ch = new Chan<int>(5);
+    spawn {
+        foreach var i in 1..5 {
+            ch.Send(i * i);
+        }
+        ch.Close();
+    };
+
+    var sum = 0;
+    foreach var val in ch {
+        sum += val;
+    }
+    println($"sum={sum}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "job=42\nsum=30\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

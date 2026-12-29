@@ -399,6 +399,35 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 			c.endScope()
 			return
 		}
+		if st.Iterable.ExprType().Kind == ir.TypeChan {
+			condPos := len(c.fn.Code)
+			elemSlot := c.addLocal(st.Name)
+			recvIdx := c.fn.AddConst(bytecode.StringValue("__chan_Recv"))
+			c.compileExpr(st.Iterable)
+			c.fn.Emit(bytecode.OpCallNative, recvIdx, 1, line)
+			c.fn.Emit(bytecode.OpStoreLocal, elemSlot, 0, line)
+
+			c.fn.Emit(bytecode.OpLoadLocal, elemSlot, 0, line)
+			c.fn.Emit(bytecode.OpNull, 0, 0, line)
+			c.fn.Emit(bytecode.OpEq, 0, 0, line)
+			jumpBody := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJump, 0, 0, line)
+			c.fn.Code[jumpBody].A = len(c.fn.Code)
+
+			c.loops = append(c.loops, loopCtx{continueTarget: condPos})
+			c.compileBlock(st.Body)
+			c.fn.Emit(bytecode.OpJump, condPos, 0, line)
+
+			end := len(c.fn.Code)
+			c.fn.Code[jumpEnd].A = end
+			loop := c.loops[len(c.loops)-1]
+			c.loops = c.loops[:len(c.loops)-1]
+			for _, p := range loop.breakPatches {
+				c.fn.Code[p].A = end
+			}
+			c.endScope()
+			return
+		}
 		iterSlot := c.addLocal("")
 		c.compileExpr(st.Iterable)
 		if st.Iterable.ExprType().Kind == ir.TypeMap {
@@ -803,6 +832,16 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		fnIdx := c.mod.FuncIndex[ex.FuncName]
 		c.fn.Emit(bytecode.OpCall, fnIdx, len(ex.Args), line)
 	case *ir.New:
+		if ex.ClassName == "Chan" {
+			if len(ex.Args) == 1 {
+				c.compileExpr(ex.Args[0])
+			} else {
+				zeroIdx := c.fn.AddConst(bytecode.IntValue(0))
+				c.fn.Emit(bytecode.OpConst, zeroIdx, 0, line)
+			}
+			c.fn.Emit(bytecode.OpNewChan, 0, 0, line)
+			return
+		}
 		for _, a := range ex.Args {
 			c.compileExpr(a)
 		}
@@ -916,6 +955,8 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		}
 	case *ir.Lambda:
 		c.compileLambda(ex)
+	case *ir.Spawn:
+		c.compileSpawn(ex)
 	case *ir.IsCheck:
 		c.compileExpr(ex.Expr)
 		if ex.BindName != "" {
@@ -926,6 +967,64 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		nameIdx := c.fn.AddConst(bytecode.StringValue(ex.TypeName))
 		c.fn.Emit(bytecode.OpIsType, nameIdx, 0, line)
 	}
+}
+
+func (c *Compiler) compileSpawn(ex *ir.Spawn) {
+	line := ex.Span.Line
+	fnIdx := len(c.mod.Functions)
+	spFi := &bytecode.FuncInfo{
+		Name:  fmt.Sprintf("<spawn#%d>", fnIdx),
+		Arity: len(ex.Captures),
+	}
+	c.mod.Functions = append(c.mod.Functions, spFi)
+
+	savedFn := c.fn
+	savedLocals := c.locals
+	savedDepth := c.depth
+	savedInMethod := c.inMethod
+	savedLoops := c.loops
+	savedCaptured := c.captured
+	savedDefers := c.defers
+
+	c.fn = spFi
+	c.locals = nil
+	c.depth = 0
+	c.inMethod = false
+	c.loops = nil
+	c.defers = nil
+	c.captured = collectCapturedNames(ex.Body, ex.Expr)
+
+	for _, capName := range ex.Captures {
+		slot := c.addLocal(capName)
+		c.locals[slot].isCell = true
+	}
+	if ex.Expr != nil {
+		c.compileExpr(ex.Expr)
+		spFi.Emit(bytecode.OpReturn, 0, 0, line)
+	} else if ex.Body != nil {
+		c.compileBlock(ex.Body)
+		c.emitDefers(line)
+		spFi.Emit(bytecode.OpNull, 0, 0, line)
+		spFi.Emit(bytecode.OpReturn, 0, 0, line)
+	} else {
+		spFi.Emit(bytecode.OpNull, 0, 0, line)
+		spFi.Emit(bytecode.OpReturn, 0, 0, line)
+	}
+	spFi.LocalCount = len(c.locals)
+
+	c.fn = savedFn
+	c.locals = savedLocals
+	c.depth = savedDepth
+	c.inMethod = savedInMethod
+	c.loops = savedLoops
+	c.captured = savedCaptured
+	c.defers = savedDefers
+
+	for _, capName := range ex.Captures {
+		slot, _ := c.resolveLocal(capName)
+		c.fn.Emit(bytecode.OpLoadLocal, slot, 0, line)
+	}
+	c.fn.Emit(bytecode.OpSpawn, fnIdx, len(ex.Captures), line)
 }
 
 func (c *Compiler) compileLambda(ex *ir.Lambda) {

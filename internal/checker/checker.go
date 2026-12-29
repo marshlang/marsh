@@ -539,6 +539,18 @@ func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
 				return ir.Invalid
 			}
 			base = ir.NewMap(c.resolveType(ref.TypeArgs[0]), c.resolveType(ref.TypeArgs[1]))
+		case "Task":
+			if len(ref.TypeArgs) != 1 {
+				c.addError(ref.Span, "Task requires exactly 1 type argument")
+				return ir.Invalid
+			}
+			base = ir.NewTask(c.resolveType(ref.TypeArgs[0]))
+		case "Chan":
+			if len(ref.TypeArgs) != 1 {
+				c.addError(ref.Span, "Chan requires exactly 1 type argument")
+				return ir.Invalid
+			}
+			base = ir.NewChan(c.resolveType(ref.TypeArgs[0]))
 		case "Func":
 			if len(ref.TypeArgs) < 1 {
 				c.addError(ref.Span, "Func requires at least 1 type argument (return type)")
@@ -1105,6 +1117,8 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 			elemT = ir.Char
 		case ir.TypeMap:
 			elemT = iter.ExprType().Key
+		case ir.TypeChan:
+			elemT = iter.ExprType().Elem
 		case ir.TypeClass, ir.TypeInterface:
 			if elem, ok := c.resolveIterableElemType(iter.ExprType()); ok {
 				feScope := newScope(sc)
@@ -1466,6 +1480,20 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		return c.checkCall(ex, sc)
 	case *ast.NewExpr:
 		resolvedT := c.resolveType(ex.Type)
+		if resolvedT.Kind == ir.TypeChan {
+			args := make([]ir.Expr, len(ex.Args))
+			for i, a := range ex.Args {
+				args[i] = c.checkExpr(a, sc)
+			}
+			if len(args) > 1 {
+				c.addError(ex.Span, "Chan constructor accepts 0 or 1 capacity argument, got %d", len(args))
+			} else if len(args) == 1 && args[0].ExprType().Kind != ir.TypeInt && args[0].ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Args[0].GetSpan(), "Chan capacity must be int, got '%s'", args[0].ExprType())
+			}
+			r := &ir.New{ClassName: "Chan", Args: args}
+			r.Span, r.Type = ex.Span, resolvedT
+			return r
+		}
 		cls, ok := c.prog.Classes[resolvedT.Name]
 		if !ok {
 			if resolvedT.Kind != ir.TypeInvalid {
@@ -1582,6 +1610,8 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		return c.checkMatchExpr(ex, sc, false)
 	case *ast.LambdaExpr:
 		return c.checkLambda(ex, sc, nil)
+	case *ast.SpawnExpr:
+		return c.checkSpawn(ex, sc)
 	default:
 		r := &ir.NullLit{}
 		r.Type = ir.Invalid
@@ -1783,6 +1813,37 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			return c.checkMapMethod(ex, obj, mem.Name, args)
 		case ir.TypeString:
 			return c.checkStringMethod(ex, obj, mem.Name, args)
+		case ir.TypeTask:
+			elemT := objType.Elem
+			r := &ir.Call{Receiver: obj, FuncName: "__task_" + mem.Name, Method: mem.Name, IsNative: true, Args: args}
+			r.Span = ex.Span
+			if mem.Name == "Await" {
+				c.checkArgTypes(ex.Args, args, nil, "Task.Await")
+				r.Type = elemT
+			} else {
+				c.addError(ex.Span, "type '%s' has no method '%s'", objType, mem.Name)
+				r.Type = ir.Invalid
+			}
+			return r
+		case ir.TypeChan:
+			elemT := objType.Elem
+			r := &ir.Call{Receiver: obj, FuncName: "__chan_" + mem.Name, Method: mem.Name, IsNative: true, Args: args}
+			r.Span = ex.Span
+			switch mem.Name {
+			case "Send":
+				c.checkArgTypes(ex.Args, args, []ir.Param{{Name: "value", Type: elemT}}, "Chan.Send")
+				r.Type = ir.Void
+			case "Recv":
+				c.checkArgTypes(ex.Args, args, nil, "Chan.Recv")
+				r.Type = ir.NewNullable(elemT)
+			case "Close":
+				c.checkArgTypes(ex.Args, args, nil, "Chan.Close")
+				r.Type = ir.Void
+			default:
+				c.addError(ex.Span, "type '%s' has no method '%s'", objType, mem.Name)
+				r.Type = ir.Invalid
+			}
+			return r
 		default:
 			if obj.ExprType().Kind != ir.TypeInvalid {
 				c.addError(ex.Span, "cannot call method '%s' on type '%s'", mem.Name, obj.ExprType())
@@ -1804,6 +1865,77 @@ func (c *Checker) checkExprExpected(e ast.Expr, sc *scope, expected *ir.Type) ir
 		return c.checkLambda(lam, sc, expected)
 	}
 	return c.checkExpr(e, sc)
+}
+
+func (c *Checker) checkSpawn(ex *ast.SpawnExpr, sc *scope) ir.Expr {
+	spawnScope := newScope(sc)
+	ctx := &captureCtx{scope: spawnScope, seen: make(map[string]bool)}
+	c.captureStack = append(c.captureStack, ctx)
+
+	savedRet := c.curRetType
+	savedLoop := c.loopDepth
+	c.curRetType = nil
+	c.loopDepth = 0
+
+	var irExpr ir.Expr
+	var irBody *ir.Block
+	resultType := ir.Void
+
+	if ex.Expr != nil {
+		irExpr = c.checkExpr(ex.Expr, spawnScope)
+		resultType = irExpr.ExprType()
+	} else if ex.Body != nil {
+		irBody = c.checkBlock(ex.Body, spawnScope)
+		if rt := findFirstReturnType(irBody); rt != nil {
+			resultType = rt
+		}
+	}
+
+	c.curRetType = savedRet
+	c.loopDepth = savedLoop
+	c.captureStack = c.captureStack[:len(c.captureStack)-1]
+
+	for _, name := range ctx.captures {
+		c.recordCaptureIfOuter(name, sc)
+	}
+
+	out := &ir.Spawn{
+		Captures: ctx.captures,
+		Expr:     irExpr,
+		Body:     irBody,
+	}
+	out.Span = ex.Span
+	out.Type = ir.NewTask(resultType)
+	return out
+}
+
+func findFirstReturnType(b *ir.Block) *ir.Type {
+	if b == nil {
+		return nil
+	}
+	for _, st := range b.Stmts {
+		switch s := st.(type) {
+		case *ir.Return:
+			if s.Value != nil {
+				return s.Value.ExprType()
+			}
+			return ir.Void
+		case *ir.Block:
+			if t := findFirstReturnType(s); t != nil {
+				return t
+			}
+		case *ir.If:
+			if t := findFirstReturnType(s.Then); t != nil {
+				return t
+			}
+			if elseBlk, ok := s.Else.(*ir.Block); ok {
+				if t := findFirstReturnType(elseBlk); t != nil {
+					return t
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Checker) checkLambda(ex *ast.LambdaExpr, sc *scope, expected *ir.Type) ir.Expr {

@@ -60,6 +60,8 @@ const (
 	OpCallNative
 	OpMakeClosure
 	OpCallIndirect
+	OpSpawn
+	OpNewChan
 	OpReturn
 	OpFail
 	OpPropagate // if top is Err, returns Err from current frame; else continues
@@ -112,6 +114,8 @@ var opNames = map[OpCode]string{
 	OpCallNative:   "CALL_NATIVE",
 	OpMakeClosure:  "MAKE_CLOSURE",
 	OpCallIndirect: "CALL_INDIRECT",
+	OpSpawn:        "SPAWN",
+	OpNewChan:      "NEW_CHAN",
 	OpReturn:       "RETURN",
 	OpFail:        "FAIL",
 	OpPropagate:   "PROPAGATE",
@@ -143,6 +147,8 @@ const (
 	ValTuple
 	ValClosure
 	ValCell
+	ValTask
+	ValChan
 )
 
 // EnumVal represents a runtime enum or @error enum value.
@@ -176,6 +182,23 @@ type CellVal struct {
 	Val Value
 }
 
+// TaskVal represents a running spawned goroutine producing a single value.
+type TaskVal struct {
+	Done chan Value
+	Err  chan error
+}
+
+func (TaskVal) GobEncode() ([]byte, error)   { return nil, nil }
+func (*TaskVal) GobDecode(b []byte) error    { return nil }
+
+// ChanVal represents a typed FIFO channel for communication between tasks.
+type ChanVal struct {
+	Ch chan Value
+}
+
+func (ChanVal) GobEncode() ([]byte, error)   { return nil, nil }
+func (*ChanVal) GobDecode(b []byte) error    { return nil }
+
 // Value is a tagged runtime value shared between constants and the VM stack.
 type Value struct {
 	Kind    ValueKind
@@ -191,6 +214,8 @@ type Value struct {
 	Tuple   []Value
 	Closure *ClosureVal
 	Cell    *CellVal
+	Task    *TaskVal
+	Chan    *ChanVal
 }
 
 func NullValue() Value                { return Value{Kind: ValNull} }
@@ -276,6 +301,10 @@ func (v Value) String() string {
 			return "null"
 		}
 		return v.Cell.Val.String()
+	case ValTask:
+		return "<task>"
+	case ValChan:
+		return "<chan>"
 	default:
 		return "<unknown>"
 	}

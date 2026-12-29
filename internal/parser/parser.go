@@ -1313,6 +1313,12 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return expr
 	case token.NEW:
 		return p.parseNewExpr()
+	case token.SPAWN:
+		tok := p.advance()
+		if p.peek().Type == token.LBRACE {
+			return &ast.SpawnExpr{Span: tok.Span, Body: p.parseBlock()}
+		}
+		return &ast.SpawnExpr{Span: tok.Span, Expr: p.parseExpr()}
 	case token.MATCH:
 		return p.parseMatchExpr()
 	case token.LBRACKET:
