@@ -1322,3 +1322,31 @@ int main() {
 		}
 	}
 }
+
+func TestRunExpressionBodiedFuncsAndMethods(t *testing.T) {
+	src := `
+int Add(int a, int b) => a + b;
+int Double(this int x) => x * 2;
+void Say(string msg) => println(msg);
+
+class Person(pub string Name) {
+    pub string Greet() => $"Hi, {Name}!";
+    pub static string Tag() => "marsh-user";
+}
+
+int main() {
+    var p = new Person("Ada");
+    Say(p.Greet());
+    println($"{Add(3, 4)} {5.Double()} {Person.Tag()}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "Hi, Ada!\n7 10 marsh-user\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

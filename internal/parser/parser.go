@@ -416,7 +416,7 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 			if mAbstract {
 				p.expect(token.SEMICOLON, "expected ';' after abstract method declaration")
 			} else {
-				body = p.parseBlock()
+				body = p.parseFuncBody(memberType)
 			}
 			cls.Methods = append(cls.Methods, &ast.MethodDecl{
 				Span:       mSpan,
@@ -525,7 +525,7 @@ func (p *Parser) parseFuncDecl(start token.Span, vis ast.Visibility) *ast.FuncDe
 	}
 	typeParams := p.parseTypeParams()
 	params := p.parseParamList(false)
-	body := p.parseBlock()
+	body := p.parseFuncBody(retType)
 	return &ast.FuncDecl{
 		Span:       start,
 		Visibility: vis,
@@ -535,6 +535,25 @@ func (p *Parser) parseFuncDecl(start token.Span, vis ast.Visibility) *ast.FuncDe
 		Params:     params,
 		Body:       body,
 	}
+}
+
+func (p *Parser) parseFuncBody(retType *ast.TypeRef) *ast.BlockStmt {
+	if p.match(token.FAT_ARROW) {
+		arrowSpan := p.peekAt(-1).Span
+		expr := p.parseExpr()
+		p.expect(token.SEMICOLON, "expected ';' after expression body")
+		if retType != nil && retType.Name == "void" && retType.ErrType == nil {
+			return &ast.BlockStmt{
+				Span:  arrowSpan,
+				Stmts: []ast.Stmt{&ast.ExprStmt{Span: arrowSpan, Expr: expr}},
+			}
+		}
+		return &ast.BlockStmt{
+			Span:  arrowSpan,
+			Stmts: []ast.Stmt{&ast.ReturnStmt{Span: arrowSpan, Value: expr}},
+		}
+	}
+	return p.parseBlock()
 }
 
 func (p *Parser) parseParamList(allowVisibility bool) []ast.Param {
