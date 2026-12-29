@@ -823,6 +823,10 @@ func (p *Parser) parseForEachStmt() *ast.ForEachStmt {
 	}
 	p.expect(token.IN, "expected 'in' in foreach statement")
 	iter := p.parseExpr()
+	if p.match(token.DOT_DOT) {
+		end := p.parseExpr()
+		iter = &ast.RangeExpr{Span: iter.GetSpan(), Start: iter, End: end}
+	}
 	body := p.parseBlock()
 	return &ast.ForEachStmt{
 		Span:     tok.Span,
@@ -1073,7 +1077,25 @@ func (p *Parser) parsePostfix() ast.Expr {
 			expr = &ast.MemberExpr{Span: tok.Span, Object: expr, Name: nameTok.Literal, Safe: true}
 		case token.LBRACKET:
 			tok := p.advance()
+			if p.match(token.DOT_DOT) {
+				var end ast.Expr
+				if p.peek().Type != token.RBRACKET {
+					end = p.parseExpr()
+				}
+				p.expect(token.RBRACKET, "expected ']' after slice expression")
+				expr = &ast.SliceExpr{Span: tok.Span, Object: expr, End: end}
+				continue
+			}
 			idx := p.parseExpr()
+			if p.match(token.DOT_DOT) {
+				var end ast.Expr
+				if p.peek().Type != token.RBRACKET {
+					end = p.parseExpr()
+				}
+				p.expect(token.RBRACKET, "expected ']' after slice expression")
+				expr = &ast.SliceExpr{Span: tok.Span, Object: expr, Start: idx, End: end}
+				continue
+			}
 			p.expect(token.RBRACKET, "expected ']' after index expression")
 			expr = &ast.IndexExpr{Span: tok.Span, Object: expr, Index: idx}
 		case token.QUESTION:

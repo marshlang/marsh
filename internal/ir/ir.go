@@ -323,11 +323,13 @@ type For struct {
 func (*For) irStmt() {}
 
 type ForEach struct {
-	Span     token.Span
-	Name     string
-	ElemType *Type
-	Iterable Expr
-	Body     *Block
+	Span       token.Span
+	Name       string
+	ElemType   *Type
+	Iterable   Expr
+	RangeStart Expr // non-nil for `foreach var i in start..end`
+	RangeEnd   Expr // non-nil for `foreach var i in start..end`
+	Body       *Block
 }
 
 func (*ForEach) irStmt() {}
@@ -524,6 +526,13 @@ type Index struct {
 	baseExpr
 	Object Expr
 	Index  Expr
+}
+
+type Slice struct {
+	baseExpr
+	Object Expr
+	Start  Expr // nil means 0
+	End    Expr // nil means len(obj)
 }
 
 type Propagate struct {

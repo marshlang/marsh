@@ -240,6 +240,43 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				obj.Map[idx.String()] = val
 			}
 
+		case bytecode.OpSlice:
+			endVal := v.pop()
+			startVal := v.pop()
+			obj := v.pop()
+			switch obj.Kind {
+			case bytecode.ValList:
+				items := obj.List.Items
+				lo, hi := 0, len(items)
+				if startVal.Kind == bytecode.ValInt {
+					lo = int(startVal.Int)
+				}
+				if endVal.Kind == bytecode.ValInt {
+					hi = int(endVal.Int)
+				}
+				if lo < 0 || hi > len(items) || lo > hi {
+					return 1, fmt.Errorf("line %d: runtime error: list slice [%d..%d] out of range (len=%d)", ins.Line, lo, hi, len(items))
+				}
+				copied := make([]bytecode.Value, hi-lo)
+				copy(copied, items[lo:hi])
+				v.push(bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: copied}})
+			case bytecode.ValString:
+				rs := []rune(obj.Str)
+				lo, hi := 0, len(rs)
+				if startVal.Kind == bytecode.ValInt {
+					lo = int(startVal.Int)
+				}
+				if endVal.Kind == bytecode.ValInt {
+					hi = int(endVal.Int)
+				}
+				if lo < 0 || hi > len(rs) || lo > hi {
+					return 1, fmt.Errorf("line %d: runtime error: string slice [%d..%d] out of range (len=%d)", ins.Line, lo, hi, len(rs))
+				}
+				v.push(bytecode.StringValue(string(rs[lo:hi])))
+			default:
+				return 1, fmt.Errorf("line %d: runtime error: cannot slice %s", ins.Line, obj.String())
+			}
+
 		case bytecode.OpAdd:
 			r, l := v.pop(), v.pop()
 			if l.Kind == bytecode.ValFloat || r.Kind == bytecode.ValFloat {

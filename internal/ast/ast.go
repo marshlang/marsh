@@ -488,6 +488,27 @@ type IndexExpr struct {
 func (*IndexExpr) exprNode()           {}
 func (e *IndexExpr) GetSpan() token.Span { return e.Span }
 
+// SliceExpr represents `obj[start..end]` (either bound may be nil).
+type SliceExpr struct {
+	Span   token.Span
+	Object Expr
+	Start  Expr
+	End    Expr
+}
+
+func (*SliceExpr) exprNode()           {}
+func (e *SliceExpr) GetSpan() token.Span { return e.Span }
+
+// RangeExpr represents `start..end` (half-open integer range).
+type RangeExpr struct {
+	Span  token.Span
+	Start Expr
+	End   Expr
+}
+
+func (*RangeExpr) exprNode()           {}
+func (e *RangeExpr) GetSpan() token.Span { return e.Span }
+
 type NewExpr struct {
 	Span token.Span
 	Type *TypeRef

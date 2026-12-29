@@ -1034,6 +1034,22 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 		c.loopDepth--
 		return &ir.For{Span: st.Span, Init: init, Cond: cond, Post: post, Body: body}
 	case *ast.ForEachStmt:
+		if rng, ok := st.Iterable.(*ast.RangeExpr); ok {
+			startExpr := c.checkExpr(rng.Start, sc)
+			endExpr := c.checkExpr(rng.End, sc)
+			if startExpr.ExprType().Kind != ir.TypeInt && startExpr.ExprType().Kind != ir.TypeInvalid {
+				c.addError(rng.Start.GetSpan(), "range start must be int, got '%s'", startExpr.ExprType())
+			}
+			if endExpr.ExprType().Kind != ir.TypeInt && endExpr.ExprType().Kind != ir.TypeInvalid {
+				c.addError(rng.End.GetSpan(), "range end must be int, got '%s'", endExpr.ExprType())
+			}
+			feScope := newScope(sc)
+			feScope.define(st.Name, ir.Int)
+			c.loopDepth++
+			body := c.checkBlock(st.Body, feScope)
+			c.loopDepth--
+			return &ir.ForEach{Span: st.Span, Name: st.Name, ElemType: ir.Int, RangeStart: startExpr, RangeEnd: endExpr, Body: body}
+		}
 		iter := c.checkExpr(st.Iterable, sc)
 		var elemT *ir.Type
 		switch iter.ExprType().Kind {
@@ -1419,6 +1435,31 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 			r.Type = ir.Char
 		default:
 			c.addError(ex.Span, "cannot index into type '%s'", obj.ExprType())
+			r.Type = ir.Invalid
+		}
+		return r
+	case *ast.SliceExpr:
+		obj := c.checkExpr(ex.Object, sc)
+		var startExpr, endExpr ir.Expr
+		if ex.Start != nil {
+			startExpr = c.checkExpr(ex.Start, sc)
+			if startExpr.ExprType().Kind != ir.TypeInt && startExpr.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.Start.GetSpan(), "slice start must be int, got '%s'", startExpr.ExprType())
+			}
+		}
+		if ex.End != nil {
+			endExpr = c.checkExpr(ex.End, sc)
+			if endExpr.ExprType().Kind != ir.TypeInt && endExpr.ExprType().Kind != ir.TypeInvalid {
+				c.addError(ex.End.GetSpan(), "slice end must be int, got '%s'", endExpr.ExprType())
+			}
+		}
+		r := &ir.Slice{Object: obj, Start: startExpr, End: endExpr}
+		r.Span = ex.Span
+		switch obj.ExprType().Kind {
+		case ir.TypeList, ir.TypeString:
+			r.Type = obj.ExprType()
+		default:
+			c.addError(ex.Span, "cannot slice type '%s'", obj.ExprType())
 			r.Type = ir.Invalid
 		}
 		return r

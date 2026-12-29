@@ -1194,3 +1194,37 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunSliceAndRangeLoop(t *testing.T) {
+	src := `
+int main() {
+    var sum = 0;
+    foreach var i in 1..6 {
+        sum += i;
+    }
+    println($"sum={sum}");
+
+    var nums = [10, 20, 30, 40, 50];
+    var mid = nums[1..4];
+    var head = nums[..2];
+    var tail = nums[3..];
+    println($"mid={mid} head={head} tail={tail}");
+
+    var word = "MarshLang";
+    println($"s1={word[0..5]} s2={word[5..]} s3={word[..5]}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"sum=15",
+		"mid=[20, 30, 40] head=[10, 20] tail=[40, 50]",
+		"s1=Marsh s2=Lang s3=Marsh",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

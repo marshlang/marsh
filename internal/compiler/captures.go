@@ -47,6 +47,8 @@ func walkStmtCaptures(s ir.Stmt, out map[string]bool) {
 		walkBlockCaptures(st.Body, out)
 	case *ir.ForEach:
 		walkExprCaptures(st.Iterable, out)
+		walkExprCaptures(st.RangeStart, out)
+		walkExprCaptures(st.RangeEnd, out)
 		walkBlockCaptures(st.Body, out)
 	case *ir.Return:
 		walkExprCaptures(st.Value, out)
@@ -105,6 +107,10 @@ func walkExprCaptures(e ir.Expr, out map[string]bool) {
 	case *ir.Index:
 		walkExprCaptures(ex.Object, out)
 		walkExprCaptures(ex.Index, out)
+	case *ir.Slice:
+		walkExprCaptures(ex.Object, out)
+		walkExprCaptures(ex.Start, out)
+		walkExprCaptures(ex.End, out)
 	case *ir.Propagate:
 		walkExprCaptures(ex.Expr, out)
 	case *ir.Ternary:

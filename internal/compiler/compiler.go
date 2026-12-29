@@ -304,6 +304,45 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 	case *ir.ForEach:
 		line := st.Span.Line
 		c.beginScope()
+		if st.RangeStart != nil && st.RangeEnd != nil {
+			idxSlot := c.addLocal(st.Name)
+			c.compileExpr(st.RangeStart)
+			c.fn.Emit(bytecode.OpStoreLocal, idxSlot, 0, line)
+
+			endSlot := c.addLocal("")
+			c.compileExpr(st.RangeEnd)
+			c.fn.Emit(bytecode.OpStoreLocal, endSlot, 0, line)
+
+			condPos := len(c.fn.Code)
+			c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+			c.fn.Emit(bytecode.OpLoadLocal, endSlot, 0, line)
+			c.fn.Emit(bytecode.OpLt, 0, 0, line)
+			jumpEnd := c.fn.Emit(bytecode.OpJumpIfFalse, 0, 0, line)
+
+			c.loops = append(c.loops, loopCtx{continueTarget: -1})
+			c.compileBlock(st.Body)
+
+			postPos := len(c.fn.Code)
+			oneIdx := c.fn.AddConst(bytecode.IntValue(1))
+			c.fn.Emit(bytecode.OpLoadLocal, idxSlot, 0, line)
+			c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+			c.fn.Emit(bytecode.OpAdd, 0, 0, line)
+			c.fn.Emit(bytecode.OpStoreLocal, idxSlot, 0, line)
+			c.fn.Emit(bytecode.OpJump, condPos, 0, line)
+
+			end := len(c.fn.Code)
+			c.fn.Code[jumpEnd].A = end
+			loop := c.loops[len(c.loops)-1]
+			c.loops = c.loops[:len(c.loops)-1]
+			for _, p := range loop.breakPatches {
+				c.fn.Code[p].A = end
+			}
+			for _, p := range loop.continuePatches {
+				c.fn.Code[p].A = postPos
+			}
+			c.endScope()
+			return
+		}
 		iterSlot := c.addLocal("")
 		c.compileExpr(st.Iterable)
 		if st.Iterable.ExprType().Kind == ir.TypeMap {
@@ -714,6 +753,19 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		c.compileExpr(ex.Object)
 		c.compileExpr(ex.Index)
 		c.fn.Emit(bytecode.OpGetIndex, 0, 0, line)
+	case *ir.Slice:
+		c.compileExpr(ex.Object)
+		if ex.Start != nil {
+			c.compileExpr(ex.Start)
+		} else {
+			c.fn.Emit(bytecode.OpNull, 0, 0, line)
+		}
+		if ex.End != nil {
+			c.compileExpr(ex.End)
+		} else {
+			c.fn.Emit(bytecode.OpNull, 0, 0, line)
+		}
+		c.fn.Emit(bytecode.OpSlice, 0, 0, line)
 	case *ir.Propagate:
 		c.compileExpr(ex.Expr)
 		if len(c.defers) > 0 && !c.inDefer {

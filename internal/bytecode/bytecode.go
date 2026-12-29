@@ -32,6 +32,7 @@ const (
 	OpNewMap
 	OpGetIndex
 	OpSetIndex
+	OpSlice
 
 	OpAdd
 	OpSub
@@ -85,6 +86,7 @@ var opNames = map[OpCode]string{
 	OpNewMap:      "NEW_MAP",
 	OpGetIndex:    "GET_INDEX",
 	OpSetIndex:    "SET_INDEX",
+	OpSlice:       "SLICE",
 	OpAdd:         "ADD",
 	OpSub:         "SUB",
 	OpMul:         "MUL",

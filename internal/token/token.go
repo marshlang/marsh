@@ -90,6 +90,7 @@ const (
 	SEMICOLON // ;
 	COMMA     // ,
 	DOT       // .
+	DOT_DOT   // ..
 	AT        // @
 	LPAREN    // (
 	RPAREN    // )
@@ -174,6 +175,7 @@ var typeNames = map[Type]string{
 	SEMICOLON:    ";",
 	COMMA:        ",",
 	DOT:          ".",
+	DOT_DOT:      "..",
 	AT:           "@",
 	LPAREN:       "(",
 	RPAREN:       ")",

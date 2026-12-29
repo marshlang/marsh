@@ -281,6 +281,9 @@ func (l *Lexer) nextToken() token.Token {
 	case ',':
 		return token.Token{Type: token.COMMA, Literal: ",", Span: span}
 	case '.':
+		if l.match('.') {
+			return token.Token{Type: token.DOT_DOT, Literal: "..", Span: span}
+		}
 		return token.Token{Type: token.DOT, Literal: ".", Span: span}
 	case '@':
 		return token.Token{Type: token.AT, Literal: "@", Span: span}
