@@ -1429,3 +1429,25 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunNegativeIndexing(t *testing.T) {
+	src := `
+int main() {
+    var nums = [10, 20, 30, 40];
+    nums[-1] = 99;
+    println($"last={nums[-1]} prev={nums[-2]} slice={nums[-2..]} trim={nums[..-1]}");
+
+    var word = "Marsh!";
+    println($"ch={word[-1]} tail={word[-2..]} init={word[..-1]}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "last=99 prev=30 slice=[30, 99] trim=[10, 20, 30]\nch=! tail=h! init=Marsh\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

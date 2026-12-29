@@ -233,8 +233,11 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			switch obj.Kind {
 			case bytecode.ValList:
 				i := int(idx.Int)
+				if obj.List != nil && i < 0 {
+					i += len(obj.List.Items)
+				}
 				if obj.List == nil || i < 0 || i >= len(obj.List.Items) {
-					return 1, v.runtimeError(ins.Line, "list index %d out of range", i)
+					return 1, v.runtimeError(ins.Line, "list index %d out of range", int(idx.Int))
 				}
 				v.push(obj.List.Items[i])
 			case bytecode.ValMap:
@@ -245,15 +248,21 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				v.push(val)
 			case bytecode.ValTuple:
 				i := int(idx.Int)
+				if i < 0 {
+					i += len(obj.Tuple)
+				}
 				if i < 0 || i >= len(obj.Tuple) {
-					return 1, v.runtimeError(ins.Line, "tuple index %d out of range", i)
+					return 1, v.runtimeError(ins.Line, "tuple index %d out of range", int(idx.Int))
 				}
 				v.push(obj.Tuple[i])
 			case bytecode.ValString:
 				rs := []rune(obj.Str)
 				i := int(idx.Int)
+				if i < 0 {
+					i += len(rs)
+				}
 				if i < 0 || i >= len(rs) {
-					return 1, v.runtimeError(ins.Line, "string index %d out of range", i)
+					return 1, v.runtimeError(ins.Line, "string index %d out of range", int(idx.Int))
 				}
 				v.push(bytecode.CharValue(rs[i]))
 			default:
@@ -267,8 +276,11 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			switch obj.Kind {
 			case bytecode.ValList:
 				i := int(idx.Int)
+				if obj.List != nil && i < 0 {
+					i += len(obj.List.Items)
+				}
 				if obj.List == nil || i < 0 || i >= len(obj.List.Items) {
-					return 1, v.runtimeError(ins.Line, "list index %d out of range", i)
+					return 1, v.runtimeError(ins.Line, "list index %d out of range", int(idx.Int))
 				}
 				obj.List.Items[i] = val
 			case bytecode.ValMap:
@@ -285,9 +297,15 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				lo, hi := 0, len(items)
 				if startVal.Kind == bytecode.ValInt {
 					lo = int(startVal.Int)
+					if lo < 0 {
+						lo += len(items)
+					}
 				}
 				if endVal.Kind == bytecode.ValInt {
 					hi = int(endVal.Int)
+					if hi < 0 {
+						hi += len(items)
+					}
 				}
 				if lo < 0 || hi > len(items) || lo > hi {
 					return 1, v.runtimeError(ins.Line, "list slice [%d..%d] out of range (len=%d)", lo, hi, len(items))
@@ -300,9 +318,15 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				lo, hi := 0, len(rs)
 				if startVal.Kind == bytecode.ValInt {
 					lo = int(startVal.Int)
+					if lo < 0 {
+						lo += len(rs)
+					}
 				}
 				if endVal.Kind == bytecode.ValInt {
 					hi = int(endVal.Int)
+					if hi < 0 {
+						hi += len(rs)
+					}
 				}
 				if lo < 0 || hi > len(rs) || lo > hi {
 					return 1, v.runtimeError(ins.Line, "string slice [%d..%d] out of range (len=%d)", lo, hi, len(rs))
