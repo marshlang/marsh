@@ -1070,3 +1070,39 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunStaticMembers(t *testing.T) {
+	src := `
+class Counter {
+    pub static int Total = 0;
+
+    pub static int Next() {
+        Total++;
+        return Total;
+    }
+}
+
+class User(pub string Name) {
+    pub static User Guest() {
+        return new User("Guest");
+    }
+}
+
+int main() {
+    var g = User.Guest();
+    var a = Counter.Next();
+    var b = Counter.Next();
+    Counter.Total += 10;
+    println($"{g.Name} {a} {b} {Counter.Total}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "Guest 1 2 12\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

@@ -49,6 +49,7 @@ func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 			FuncIndex:  make(map[string]int),
 			ClassIndex: make(map[string]int),
 			MainIndex:  -1,
+			InitIndex:  -1,
 		},
 	}
 
@@ -78,9 +79,13 @@ func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 			}
 			fullName := cls.Name + "." + m.Name
 			idx := len(c.mod.Functions)
+			arity := len(m.Params)
+			if !m.IsStatic {
+				arity++ // +1 for implicit `this`
+			}
 			fi := &bytecode.FuncInfo{
 				Name:  fullName,
-				Arity: len(m.Params) + 1, // +1 for implicit `this`
+				Arity: arity,
 			}
 			c.mod.Functions = append(c.mod.Functions, fi)
 			c.mod.FuncIndex[fullName] = idx
@@ -120,6 +125,9 @@ func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 		c.compileFunc(fi, fn)
 	}
 
+	// Compile static field initializers if any exist.
+	c.compileStaticInits(prog)
+
 	if requireMain && c.mod.MainIndex == -1 {
 		return nil, fmt.Errorf("compile error: missing 'main' function")
 	}
@@ -135,7 +143,9 @@ func (c *Compiler) compileMethod(fi *bytecode.FuncInfo, m *ir.Method) {
 	c.loops = nil
 	c.captured = collectCapturedNames(m.Body, nil)
 
-	c.addLocal("this")
+	if !m.IsStatic {
+		c.addLocal("this")
+	}
 	for _, p := range m.Params {
 		slot := c.addLocal(p.Name)
 		if c.captured[p.Name] {
@@ -413,6 +423,16 @@ func (c *Compiler) compileAssign(st *ir.Assign) {
 			c.compileCompoundOp(st.Op, line)
 		}
 		c.fn.Emit(bytecode.OpStoreLocal, slot, 0, line)
+	case *ir.StaticFieldRef:
+		keyIdx := c.fn.AddConst(bytecode.StringValue(tgt.Owner + "." + tgt.Name))
+		if st.Op == token.ASSIGN {
+			c.compileExpr(st.Value)
+		} else {
+			c.fn.Emit(bytecode.OpGetStatic, keyIdx, 0, line)
+			c.compileExpr(st.Value)
+			c.compileCompoundOp(st.Op, line)
+		}
+		c.fn.Emit(bytecode.OpSetStatic, keyIdx, 0, line)
 	case *ir.FieldRef:
 		if tgt.Object != nil {
 			c.compileExpr(tgt.Object)
@@ -468,6 +488,9 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		if slot >= 0 && slot < len(c.locals) && c.locals[slot].isCell {
 			c.fn.Emit(bytecode.OpGetCell, 0, 0, line)
 		}
+	case *ir.StaticFieldRef:
+		keyIdx := c.fn.AddConst(bytecode.StringValue(ex.Owner + "." + ex.Name))
+		c.fn.Emit(bytecode.OpGetStatic, keyIdx, 0, line)
 	case *ir.FieldRef:
 		if ex.Object != nil {
 			c.compileExpr(ex.Object)
@@ -842,6 +865,23 @@ func (c *Compiler) compileIncDec(ex *ir.IncDec) {
 			c.fn.Emit(stepOp, 0, 0, line)
 			c.fn.Emit(bytecode.OpStoreLocal, slot, 0, line)
 		}
+	case *ir.StaticFieldRef:
+		keyIdx := c.fn.AddConst(bytecode.StringValue(tgt.Owner + "." + tgt.Name))
+		oldSlot := c.addLocal("")
+		newSlot := c.addLocal("")
+		c.fn.Emit(bytecode.OpGetStatic, keyIdx, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, oldSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+		c.fn.Emit(bytecode.OpConst, oneIdx, 0, line)
+		c.fn.Emit(stepOp, 0, 0, line)
+		c.fn.Emit(bytecode.OpStoreLocal, newSlot, 0, line)
+		c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+		c.fn.Emit(bytecode.OpSetStatic, keyIdx, 0, line)
+		if ex.Prefix {
+			c.fn.Emit(bytecode.OpLoadLocal, newSlot, 0, line)
+		} else {
+			c.fn.Emit(bytecode.OpLoadLocal, oldSlot, 0, line)
+		}
 	case *ir.FieldRef:
 		objSlot := c.addLocal("")
 		oldSlot := c.addLocal("")
@@ -928,6 +968,38 @@ func (c *Compiler) emitBaseConstructorArgs(className string, line int) {
 	c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
 }
 
+func (c *Compiler) compileStaticInits(prog *ir.Program) {
+	var statics []*ir.Field
+	for _, cls := range prog.ClassOrder {
+		for _, f := range cls.Fields {
+			if f.IsStatic && f.Init != nil {
+				statics = append(statics, f)
+			}
+		}
+	}
+	if len(statics) == 0 {
+		return
+	}
+	fi := &bytecode.FuncInfo{Name: "<init>", Arity: 0}
+	c.mod.InitIndex = len(c.mod.Functions)
+	c.mod.Functions = append(c.mod.Functions, fi)
+
+	c.fn = fi
+	c.locals = nil
+	c.depth = 0
+	c.inMethod = false
+	c.loops = nil
+	c.captured = nil
+	for _, f := range statics {
+		c.compileExpr(f.Init)
+		keyIdx := fi.AddConst(bytecode.StringValue(f.Owner + "." + f.Name))
+		fi.Emit(bytecode.OpSetStatic, keyIdx, 0, 0)
+	}
+	fi.Emit(bytecode.OpNull, 0, 0, 0)
+	fi.Emit(bytecode.OpReturn, 0, 0, 0)
+	fi.LocalCount = len(c.locals)
+}
+
 func (c *Compiler) emitFieldInitializers(className string, line int) {
 	cls := c.prog.Classes[className]
 	if cls == nil {
@@ -939,7 +1011,7 @@ func (c *Compiler) emitFieldInitializers(className string, line int) {
 	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		for _, f := range chain[i].Fields {
-			if f.Init == nil {
+			if f.IsStatic || f.Init == nil {
 				continue
 			}
 			c.fn.Emit(bytecode.OpDup, 0, 0, line)

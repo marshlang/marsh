@@ -199,6 +199,7 @@ type Field struct {
 	Owner      string
 	Type       *Type
 	Visibility int // 0=priv, 1=prot, 2=pub
+	IsStatic   bool
 	Init       Expr
 	IsPrimary  bool
 }
@@ -239,6 +240,7 @@ type Method struct {
 	Name       string
 	Owner      string
 	Visibility int // 0=priv, 1=prot, 2=pub
+	IsStatic   bool
 	IsAbstract bool
 	IsVirtual  bool
 	IsOverride bool
@@ -416,6 +418,12 @@ type FieldRef struct {
 	Owner  string
 	Name   string
 	Safe   bool
+}
+
+type StaticFieldRef struct {
+	baseExpr
+	Owner string
+	Name  string
 }
 
 type EnumVariant struct {

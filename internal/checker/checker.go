@@ -659,6 +659,7 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 			Owner:      cls.Name,
 			Type:       c.resolveType(fd.Type),
 			Visibility: int(fd.Visibility),
+			IsStatic:   fd.IsStatic,
 		}
 		if _, dup := cls.FieldMap[f.Name]; dup {
 			c.addError(fd.Span, "duplicate field '%s' in class '%s'", f.Name, cls.Name)
@@ -706,6 +707,7 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 			Name:       md.Name,
 			Owner:      cls.Name,
 			Visibility: int(md.Visibility),
+			IsStatic:   md.IsStatic,
 			IsAbstract: md.IsAbstract,
 			IsVirtual:  md.IsVirtual,
 			IsOverride: md.IsOverride,
@@ -1134,6 +1136,11 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		}
 		if c.curClass != nil {
 			if f := c.lookupFieldInHierarchy(c.curClass, ex.Name); f != nil {
+				if f.IsStatic {
+					r := &ir.StaticFieldRef{Owner: f.Owner, Name: f.Name}
+					r.Span, r.Type = ex.Span, f.Type
+					return r
+				}
 				r := &ir.FieldRef{Owner: f.Owner, Name: f.Name}
 				r.Span, r.Type = ex.Span, f.Type
 				return r
@@ -1211,7 +1218,7 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 	case *ast.IncDecExpr:
 		target := c.checkAssignTarget(ex.Target, sc)
 		switch target.(type) {
-		case *ir.VarRef, *ir.FieldRef, *ir.Index:
+		case *ir.VarRef, *ir.FieldRef, *ir.StaticFieldRef, *ir.Index:
 		default:
 			c.addError(ex.Span, "operator '%s' requires an assignable variable, field, or index", ex.Op)
 		}
@@ -1277,6 +1284,20 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		}
 		if ident, ok := ex.Object.(*ast.IdentExpr); ok {
 			if _, inScope := sc.lookup(ident.Name); !inScope {
+				if cls, ok := c.lookupClassScoped("", ident.Name); ok {
+					if f := c.lookupFieldInHierarchy(cls, ex.Name); f != nil && f.IsStatic {
+						if !c.canAccess(f.Owner, f.Visibility) {
+							c.addError(ex.Span, "static field '%s.%s' is not accessible", cls.Name, f.Name)
+						}
+						r := &ir.StaticFieldRef{Owner: f.Owner, Name: f.Name}
+						r.Span, r.Type = ex.Span, f.Type
+						return r
+					}
+					c.addError(ex.Span, "class '%s' has no static field '%s'", cls.Name, ex.Name)
+					r := &ir.StaticFieldRef{Owner: cls.Name, Name: ex.Name}
+					r.Span, r.Type = ex.Span, ir.Invalid
+					return r
+				}
 				if en, ok := c.lookupEnumScoped("", ident.Name); ok {
 					if !c.canAccessModule(en.Module, en.Visibility) {
 						c.addError(ex.Span, "enum '%s' is private to module '%s'", en.Name, en.Module)
@@ -1450,6 +1471,12 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		}
 		if c.curClass != nil {
 			if m := c.lookupMethodInHierarchy(c.curClass, ident.Name); m != nil {
+				if m.IsStatic {
+					typedArgs := c.checkCallArgsWithParams(ex.Args, sc, m.Params, m.Owner+"."+m.Name)
+					r := &ir.Call{FuncName: m.Owner + "." + m.Name, Args: typedArgs}
+					r.Span, r.Type = ex.Span, m.ReturnType
+					return r
+				}
 				thisExpr := &ir.ThisExpr{}
 				thisExpr.Span, thisExpr.Type = ex.Span, c.curClass.Type
 				typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, paramTypesOf(m.Params), m.Name)
@@ -1498,10 +1525,26 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		return r
 	}
 
-	// Qualified module function call: alias.Func(args)
+	// Qualified module function call: alias.Func(args) or static method call: ClassName.Method(args)
 	if mem, ok := ex.Callee.(*ast.MemberExpr); ok {
 		if aliasIdent, ok := mem.Object.(*ast.IdentExpr); ok {
 			if _, inScope := sc.lookup(aliasIdent.Name); !inScope {
+				if cls, ok := c.lookupClassScoped("", aliasIdent.Name); ok {
+					m := c.lookupMethodInHierarchy(cls, mem.Name)
+					if m == nil || !m.IsStatic {
+						c.addError(ex.Span, "class '%s' has no static method '%s'", cls.Name, mem.Name)
+						r := &ir.Call{FuncName: cls.Name + "." + mem.Name}
+						r.Span, r.Type = ex.Span, ir.Invalid
+						return r
+					}
+					if !c.canAccess(m.Owner, m.Visibility) {
+						c.addError(ex.Span, "static method '%s.%s' is not accessible", m.Owner, m.Name)
+					}
+					typedArgs := c.checkCallArgsWithParams(ex.Args, sc, m.Params, m.Owner+"."+m.Name)
+					r := &ir.Call{FuncName: m.Owner + "." + m.Name, Args: typedArgs}
+					r.Span, r.Type = ex.Span, m.ReturnType
+					return r
+				}
 				if _, isAlias := c.resolveAliasTarget(aliasIdent.Name); isAlias {
 					if fn, ok := c.lookupFuncScoped(aliasIdent.Name, mem.Name); ok {
 						if !c.canAccessModule(fn.Module, fn.Visibility) {
@@ -1974,6 +2017,24 @@ func (c *Checker) checkAssignTarget(target ast.Expr, sc *scope) ir.Expr {
 		}
 	}
 	if mem, ok := target.(*ast.MemberExpr); ok {
+		if ident, ok := mem.Object.(*ast.IdentExpr); ok {
+			if _, inScope := sc.lookup(ident.Name); !inScope {
+				if cls, ok := c.lookupClassScoped("", ident.Name); ok {
+					if f := c.lookupFieldInHierarchy(cls, mem.Name); f != nil && f.IsStatic {
+						if !c.canAccess(f.Owner, f.Visibility) {
+							c.addError(mem.Span, "static field '%s.%s' is not accessible", cls.Name, f.Name)
+						}
+						r := &ir.StaticFieldRef{Owner: f.Owner, Name: f.Name}
+						r.Span, r.Type = mem.Span, f.Type
+						return r
+					}
+					c.addError(mem.Span, "class '%s' has no static field '%s'", cls.Name, mem.Name)
+					r := &ir.StaticFieldRef{Owner: cls.Name, Name: mem.Name}
+					r.Span, r.Type = mem.Span, ir.Invalid
+					return r
+				}
+			}
+		}
 		obj := c.checkExpr(mem.Object, sc)
 		if obj.ExprType().Kind == ir.TypeClass {
 			cls := c.prog.Classes[obj.ExprType().Name]

@@ -32,6 +32,7 @@ const (
 	ABSTRACT
 	VIRTUAL
 	OVERRIDE
+	STATIC
 	NEW
 	VAR
 	IF
@@ -118,6 +119,7 @@ var typeNames = map[Type]string{
 	ABSTRACT:     "abstract",
 	VIRTUAL:      "virtual",
 	OVERRIDE:     "override",
+	STATIC:       "static",
 	NEW:          "new",
 	VAR:          "var",
 	IF:           "if",
@@ -197,6 +199,7 @@ var keywords = map[string]Type{
 	"abstract":  ABSTRACT,
 	"virtual":   VIRTUAL,
 	"override":  OVERRIDE,
+	"static":    STATIC,
 	"new":       NEW,
 	"var":       VAR,
 	"if":        IF,

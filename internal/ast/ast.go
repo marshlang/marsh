@@ -101,6 +101,7 @@ func (d *InterfaceDecl) GetSpan() token.Span { return d.Span }
 type FieldDecl struct {
 	Span       token.Span
 	Visibility Visibility
+	IsStatic   bool
 	Type       *TypeRef
 	Name       string
 	Init       Expr
@@ -110,6 +111,7 @@ type FieldDecl struct {
 type MethodDecl struct {
 	Span       token.Span
 	Visibility Visibility
+	IsStatic   bool
 	IsAbstract bool
 	IsVirtual  bool
 	IsOverride bool

@@ -26,6 +26,8 @@ type VM struct {
 	mod      *bytecode.Module
 	stack    []bytecode.Value
 	frames   []frame
+	globals  map[string]bytecode.Value
+	initDone bool
 	Stdin    io.Reader
 	stdinBuf *bufio.Reader
 	Stdout   io.Writer
@@ -38,10 +40,11 @@ type VM struct {
 // New creates a new VM instance for the given compiled module.
 func New(mod *bytecode.Module) *VM {
 	return &VM{
-		mod:    mod,
-		Stdin:  os.Stdin,
-		Stdout: os.Stdout,
-		Stderr: os.Stderr,
+		mod:     mod,
+		globals: make(map[string]bytecode.Value),
+		Stdin:   os.Stdin,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
 	}
 }
 
@@ -68,6 +71,15 @@ func (v *VM) Run() (int, error) {
 func (v *VM) RunFunc(fnIdx int) (int, error) {
 	if fnIdx < 0 || fnIdx >= len(v.mod.Functions) {
 		return 1, fmt.Errorf("runtime error: invalid function index %d", fnIdx)
+	}
+
+	// Run static field initializers once before entering main / test function.
+	if !v.initDone && v.mod.InitIndex >= 0 && v.mod.InitIndex < len(v.mod.Functions) {
+		v.initDone = true
+		if _, err := v.RunFunc(v.mod.InitIndex); err != nil {
+			return 1, err
+		}
+		v.stack = v.stack[:0]
 	}
 
 	mainFn := v.mod.Functions[fnIdx]
@@ -156,6 +168,19 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				return 1, fmt.Errorf("line %d: runtime error: cannot set field '%s' on %s", ins.Line, name, obj.String())
 			}
 			obj.Obj.Fields[name] = val
+
+		case bytecode.OpGetStatic:
+			key := fr.fn.Constants[ins.A].Str
+			val, ok := v.globals[key]
+			if !ok {
+				val = bytecode.NullValue()
+			}
+			v.push(val)
+
+		case bytecode.OpSetStatic:
+			key := fr.fn.Constants[ins.A].Str
+			val := v.pop()
+			v.globals[key] = val
 
 		case bytecode.OpNewList:
 			elems := make([]bytecode.Value, ins.A)

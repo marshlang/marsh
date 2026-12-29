@@ -392,6 +392,7 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 	for !p.atEnd() && p.peek().Type != token.RBRACE {
 		mSpan := p.peek().Span
 		mVis, _ := p.parseVisibility()
+		mStatic := p.match(token.STATIC)
 		mAbstract := p.match(token.ABSTRACT)
 		mVirtual := p.match(token.VIRTUAL)
 		mOverride := p.match(token.OVERRIDE)
@@ -420,6 +421,7 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 			cls.Methods = append(cls.Methods, &ast.MethodDecl{
 				Span:       mSpan,
 				Visibility: mVis,
+				IsStatic:   mStatic,
 				IsAbstract: mAbstract,
 				IsVirtual:  mVirtual,
 				IsOverride: mOverride,
@@ -501,6 +503,7 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 		cls.Fields = append(cls.Fields, &ast.FieldDecl{
 			Span:       mSpan,
 			Visibility: mVis,
+			IsStatic:   mStatic,
 			Type:       memberType,
 			Name:       memberName.Literal,
 			Init:       init,

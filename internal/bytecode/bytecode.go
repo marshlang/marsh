@@ -25,6 +25,8 @@ const (
 	OpNewObj
 	OpGetField
 	OpSetField
+	OpGetStatic
+	OpSetStatic
 
 	OpNewList
 	OpNewMap
@@ -77,6 +79,8 @@ var opNames = map[OpCode]string{
 	OpNewObj:      "NEW_OBJ",
 	OpGetField:    "GET_FIELD",
 	OpSetField:    "SET_FIELD",
+	OpGetStatic:   "GET_STATIC",
+	OpSetStatic:   "SET_STATIC",
 	OpNewList:     "NEW_LIST",
 	OpNewMap:      "NEW_MAP",
 	OpGetIndex:    "GET_INDEX",
@@ -312,6 +316,7 @@ type Module struct {
 	Classes    []*ClassInfo
 	ClassIndex map[string]int
 	MainIndex  int
+	InitIndex  int // optional static field initializer function (-1 if none)
 }
 
 // Disassemble produces a human-readable dump of the compiled module.
