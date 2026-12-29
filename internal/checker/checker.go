@@ -62,6 +62,12 @@ type Checker struct {
 	loopDepth    int
 	captureStack   []*captureCtx
 	typeParamEnv   map[string]*ir.Type
+	aliases        map[string]map[string]string
+	unqualified    map[string][]string
+	modEnums       map[string]map[string]*ir.Enum
+	modInterfaces  map[string]map[string]*ir.Interface
+	modClasses     map[string]map[string]*ir.Class
+	modFuncs       map[string]map[string]*ir.Func
 	classASTs      map[string]*ast.ClassDecl
 	ifaceASTs      map[string]*ast.InterfaceDecl
 	funcASTs       map[string]*ast.FuncDecl
@@ -80,6 +86,10 @@ func New() *Checker {
 			Functions:  make(map[string]*ir.Func),
 		},
 		natives:        make(map[string]*ir.FuncSig),
+		modEnums:       make(map[string]map[string]*ir.Enum),
+		modInterfaces:  make(map[string]map[string]*ir.Interface),
+		modClasses:     make(map[string]map[string]*ir.Class),
+		modFuncs:       make(map[string]map[string]*ir.Func),
 		classASTs:      make(map[string]*ast.ClassDecl),
 		ifaceASTs:      make(map[string]*ast.InterfaceDecl),
 		funcASTs:       make(map[string]*ast.FuncDecl),
@@ -289,6 +299,8 @@ func (c *Checker) addError(span token.Span, format string, args ...any) {
 
 // CheckFile typechecks a parsed file and returns the resulting Typed IR program.
 func (c *Checker) CheckFile(file *ast.File) (*ir.Program, []Error) {
+	c.aliases = file.Aliases
+	c.unqualified = file.Unqualified
 	// Pass 1: register top-level type and function names.
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
@@ -341,10 +353,18 @@ func (c *Checker) CheckFile(file *ast.File) (*ir.Program, []Error) {
 }
 
 func (c *Checker) registerEnum(d *ast.EnumDecl) {
-	if _, exists := c.prog.Enums[d.Name]; exists {
+	mod := d.Span.File
+	if c.modEnums[mod] == nil {
+		c.modEnums[mod] = make(map[string]*ir.Enum)
+	}
+	if _, exists := c.modEnums[mod][d.Name]; exists {
 		c.addError(d.Span, "duplicate enum '%s'", d.Name)
 		return
 	}
+	irName := c.allocateSymbolName(mod, d.Name, func(n string) bool {
+		_, ok := c.prog.Enums[n]
+		return ok
+	})
 	kind := ir.TypeEnum
 	if d.IsError {
 		kind = ir.TypeErrorEnum
@@ -357,15 +377,17 @@ func (c *Checker) registerEnum(d *ast.EnumDecl) {
 		}
 		variants[v] = i
 	}
-	c.prog.Enums[d.Name] = &ir.Enum{
-		Name:       d.Name,
-		Module:     d.Span.File,
+	en := &ir.Enum{
+		Name:       irName,
+		Module:     mod,
 		Visibility: int(d.Visibility),
 		IsError:    d.IsError,
 		Variants:   variants,
 		Order:      d.Variants,
-		Type:       &ir.Type{Kind: kind, Name: d.Name, IsError: d.IsError},
+		Type:       &ir.Type{Kind: kind, Name: irName, IsError: d.IsError},
 	}
+	c.prog.Enums[irName] = en
+	c.modEnums[mod][d.Name] = en
 }
 
 func (c *Checker) registerInterface(d *ast.InterfaceDecl) {
@@ -377,19 +399,28 @@ func (c *Checker) registerInterface(d *ast.InterfaceDecl) {
 		c.genericIfaces[d.Name] = d
 		return
 	}
-	if _, exists := c.prog.Interfaces[d.Name]; exists {
+	mod := d.Span.File
+	if c.modInterfaces[mod] == nil {
+		c.modInterfaces[mod] = make(map[string]*ir.Interface)
+	}
+	if _, exists := c.modInterfaces[mod][d.Name]; exists {
 		c.addError(d.Span, "duplicate interface '%s'", d.Name)
 		return
 	}
+	irName := c.allocateSymbolName(mod, d.Name, func(n string) bool {
+		_, ok := c.prog.Interfaces[n]
+		return ok
+	})
 	iface := &ir.Interface{
-		Name:       d.Name,
-		Module:     d.Span.File,
+		Name:       irName,
+		Module:     mod,
 		Visibility: int(d.Visibility),
 		Methods:    make(map[string]*ir.FuncSig),
-		Type:       &ir.Type{Kind: ir.TypeInterface, Name: d.Name},
+		Type:       &ir.Type{Kind: ir.TypeInterface, Name: irName},
 	}
-	c.prog.Interfaces[d.Name] = iface
-	c.ifaceASTs[d.Name] = d
+	c.prog.Interfaces[irName] = iface
+	c.modInterfaces[mod][d.Name] = iface
+	c.ifaceASTs[irName] = d
 }
 
 func (c *Checker) registerClass(d *ast.ClassDecl) {
@@ -401,24 +432,33 @@ func (c *Checker) registerClass(d *ast.ClassDecl) {
 		c.genericClasses[d.Name] = d
 		return
 	}
-	if _, exists := c.prog.Classes[d.Name]; exists {
+	mod := d.Span.File
+	if c.modClasses[mod] == nil {
+		c.modClasses[mod] = make(map[string]*ir.Class)
+	}
+	if _, exists := c.modClasses[mod][d.Name]; exists {
 		c.addError(d.Span, "duplicate class '%s'", d.Name)
 		return
 	}
+	irName := c.allocateSymbolName(mod, d.Name, func(n string) bool {
+		_, ok := c.prog.Classes[n]
+		return ok
+	})
 	cls := &ir.Class{
-		Name:       d.Name,
-		Module:     d.Span.File,
+		Name:       irName,
+		Module:     mod,
 		Visibility: int(d.Visibility),
 		IsAbstract: d.IsAbstract,
 		IsRecord:   d.IsRecord,
 		FieldMap:   make(map[string]*ir.Field),
 		PropMap:    make(map[string]*ir.Property),
 		Methods:    make(map[string]*ir.Method),
-		Type:       &ir.Type{Kind: ir.TypeClass, Name: d.Name},
+		Type:       &ir.Type{Kind: ir.TypeClass, Name: irName},
 	}
-	c.prog.Classes[d.Name] = cls
+	c.prog.Classes[irName] = cls
 	c.prog.ClassOrder = append(c.prog.ClassOrder, cls)
-	c.classASTs[d.Name] = d
+	c.modClasses[mod][d.Name] = cls
+	c.classASTs[irName] = d
 }
 
 func (c *Checker) registerFunc(d *ast.FuncDecl) {
@@ -430,18 +470,27 @@ func (c *Checker) registerFunc(d *ast.FuncDecl) {
 		c.genericFuncs[d.Name] = d
 		return
 	}
-	if _, exists := c.prog.Functions[d.Name]; exists {
+	mod := d.Span.File
+	if c.modFuncs[mod] == nil {
+		c.modFuncs[mod] = make(map[string]*ir.Func)
+	}
+	if _, exists := c.modFuncs[mod][d.Name]; exists {
 		c.addError(d.Span, "duplicate function '%s'", d.Name)
 		return
 	}
+	irName := c.allocateSymbolName(mod, d.Name, func(n string) bool {
+		_, ok := c.prog.Functions[n]
+		return ok
+	})
 	fn := &ir.Func{
-		Name:       d.Name,
-		Module:     d.Span.File,
+		Name:       irName,
+		Module:     mod,
 		Visibility: int(d.Visibility),
 	}
-	c.prog.Functions[d.Name] = fn
+	c.prog.Functions[irName] = fn
 	c.prog.FuncOrder = append(c.prog.FuncOrder, fn)
-	c.funcASTs[d.Name] = d
+	c.modFuncs[mod][d.Name] = fn
+	c.funcASTs[irName] = d
 }
 
 func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
@@ -495,26 +544,39 @@ func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
 			retType := c.resolveType(ref.TypeArgs[len(ref.TypeArgs)-1])
 			base = ir.NewFunc(paramTypes, retType)
 		default:
-			if cls, ok := c.prog.Classes[ref.Name]; ok {
+			if cls, ok := c.lookupClassScoped(ref.Module, ref.Name); ok {
+				if ref.Module != "" && !c.canAccessModule(cls.Module, cls.Visibility) {
+					c.addError(ref.Span, "class '%s' is private to module '%s'", ref.Name, cls.Module)
+				}
 				base = cls.Type
-			} else if tmpl, ok := c.genericClasses[ref.Name]; ok {
+			} else if tmpl, ok := c.genericClasses[ref.Name]; ok && ref.Module == "" {
 				tArgs := make([]*ir.Type, len(ref.TypeArgs))
 				for i, a := range ref.TypeArgs {
 					tArgs[i] = c.resolveType(a)
 				}
 				base = c.instantiateClass(tmpl, tArgs, ref.Span).Type
-			} else if iface, ok := c.prog.Interfaces[ref.Name]; ok {
+			} else if iface, ok := c.lookupInterfaceScoped(ref.Module, ref.Name); ok {
+				if ref.Module != "" && !c.canAccessModule(iface.Module, iface.Visibility) {
+					c.addError(ref.Span, "interface '%s' is private to module '%s'", ref.Name, iface.Module)
+				}
 				base = iface.Type
-			} else if tmpl, ok := c.genericIfaces[ref.Name]; ok {
+			} else if tmpl, ok := c.genericIfaces[ref.Name]; ok && ref.Module == "" {
 				tArgs := make([]*ir.Type, len(ref.TypeArgs))
 				for i, a := range ref.TypeArgs {
 					tArgs[i] = c.resolveType(a)
 				}
 				base = c.instantiateInterface(tmpl, tArgs, ref.Span).Type
-			} else if en, ok := c.prog.Enums[ref.Name]; ok {
+			} else if en, ok := c.lookupEnumScoped(ref.Module, ref.Name); ok {
+				if ref.Module != "" && !c.canAccessModule(en.Module, en.Visibility) {
+					c.addError(ref.Span, "enum '%s' is private to module '%s'", ref.Name, en.Module)
+				}
 				base = en.Type
 			} else {
-				c.addError(ref.Span, "unknown type '%s'", ref.Name)
+				if ref.Module != "" {
+					c.addError(ref.Span, "unknown type '%s.%s'", ref.Module, ref.Name)
+				} else {
+					c.addError(ref.Span, "unknown type '%s'", ref.Name)
+				}
 				return ir.Invalid
 			}
 		}
@@ -534,7 +596,8 @@ func (c *Checker) resolveType(ref *ast.TypeRef) *ir.Type {
 }
 
 func (c *Checker) resolveInterface(d *ast.InterfaceDecl) {
-	iface := c.prog.Interfaces[d.Name]
+	c.curModule = d.Span.File
+	iface := c.modInterfaces[d.Span.File][d.Name]
 	for _, m := range d.Methods {
 		params := make([]ir.Param, len(m.Params))
 		for i, p := range m.Params {
@@ -549,17 +612,18 @@ func (c *Checker) resolveInterface(d *ast.InterfaceDecl) {
 }
 
 func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
-	cls := c.prog.Classes[d.Name]
+	c.curModule = d.Span.File
+	cls := c.modClasses[d.Span.File][d.Name]
 
 	// Resolve base class and interfaces.
 	for _, b := range d.Bases {
-		if baseCls, ok := c.prog.Classes[b.Name]; ok {
+		if baseCls, ok := c.lookupClassScoped(b.Module, b.Name); ok {
 			if cls.Base != nil {
 				c.addError(b.Span, "class '%s' cannot inherit from multiple classes", cls.Name)
 				continue
 			}
 			cls.Base = baseCls
-		} else if iface, ok := c.prog.Interfaces[b.Name]; ok {
+		} else if iface, ok := c.lookupInterfaceScoped(b.Module, b.Name); ok {
 			cls.Interfaces = append(cls.Interfaces, iface)
 		} else {
 			c.addError(b.Span, "unknown base type or interface '%s'", b.Name)
@@ -654,7 +718,7 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 }
 
 func (c *Checker) validateClassHierarchy(d *ast.ClassDecl) {
-	cls := c.prog.Classes[d.Name]
+	cls := c.modClasses[d.Span.File][d.Name]
 
 	// Check override validity.
 	for _, m := range cls.MethodList {
@@ -715,7 +779,8 @@ func (c *Checker) validateClassHierarchy(d *ast.ClassDecl) {
 }
 
 func (c *Checker) resolveFuncHeader(d *ast.FuncDecl) {
-	fn := c.prog.Functions[d.Name]
+	c.curModule = d.Span.File
+	fn := c.modFuncs[d.Span.File][d.Name]
 	fn.Params = c.resolveParams(d.Params)
 	fn.ReturnType = c.resolveType(d.ReturnType)
 }
@@ -741,7 +806,7 @@ func (c *Checker) resolveParams(astParams []ast.Param) []ir.Param {
 }
 
 func (c *Checker) checkClassBody(d *ast.ClassDecl) {
-	cls := c.prog.Classes[d.Name]
+	cls := c.modClasses[d.Span.File][d.Name]
 	c.curModule = d.Span.File
 	c.curClass = cls
 
@@ -845,7 +910,7 @@ func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 }
 
 func (c *Checker) checkFuncBody(d *ast.FuncDecl) {
-	fn := c.prog.Functions[d.Name]
+	fn := c.modFuncs[d.Span.File][d.Name]
 	c.curModule = d.Span.File
 	c.curClass = nil
 	c.curRetType = fn.ReturnType
@@ -1169,10 +1234,31 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 		out.Span, out.Type = ex.Span, ir.Bool
 		return out
 	case *ast.MemberExpr:
-		// Check enum variant access: EnumName.Variant
+		// Check enum variant access: EnumName.Variant or alias.EnumName.Variant
+		if innerMem, ok := ex.Object.(*ast.MemberExpr); ok {
+			if aliasIdent, ok := innerMem.Object.(*ast.IdentExpr); ok {
+				if _, inScope := sc.lookup(aliasIdent.Name); !inScope {
+					if en, ok := c.lookupEnumScoped(aliasIdent.Name, innerMem.Name); ok {
+						if !c.canAccessModule(en.Module, en.Visibility) {
+							c.addError(ex.Span, "enum '%s' is private to module '%s'", innerMem.Name, en.Module)
+						}
+						ord, ok := en.Variants[ex.Name]
+						if !ok {
+							c.addError(ex.Span, "enum '%s' has no variant '%s'", en.Name, ex.Name)
+							r := &ir.EnumVariant{EnumName: en.Name, Variant: ex.Name}
+							r.Span, r.Type = ex.Span, ir.Invalid
+							return r
+						}
+						r := &ir.EnumVariant{EnumName: en.Name, Variant: ex.Name, Ordinal: ord}
+						r.Span, r.Type = ex.Span, en.Type
+						return r
+					}
+				}
+			}
+		}
 		if ident, ok := ex.Object.(*ast.IdentExpr); ok {
 			if _, inScope := sc.lookup(ident.Name); !inScope {
-				if en, ok := c.prog.Enums[ident.Name]; ok {
+				if en, ok := c.lookupEnumScoped("", ident.Name); ok {
 					if !c.canAccessModule(en.Module, en.Visibility) {
 						c.addError(ex.Span, "enum '%s' is private to module '%s'", en.Name, en.Module)
 					}
@@ -1353,11 +1439,11 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 				return r
 			}
 		}
-		if fn, ok := c.prog.Functions[ident.Name]; ok {
+		if fn, ok := c.lookupFuncScoped("", ident.Name); ok {
 			if !c.canAccessModule(fn.Module, fn.Visibility) {
-				c.addError(ex.Span, "function '%s' is private to module '%s'", fn.Name, fn.Module)
+				c.addError(ex.Span, "function '%s' is private to module '%s'", ident.Name, fn.Module)
 			}
-			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, fn.Name)
+			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, ident.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 			r.Span, r.Type = ex.Span, fn.ReturnType
 			return r
@@ -1391,6 +1477,29 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		r := &ir.Call{FuncName: ident.Name}
 		r.Span, r.Type = ex.Span, ir.Invalid
 		return r
+	}
+
+	// Qualified module function call: alias.Func(args)
+	if mem, ok := ex.Callee.(*ast.MemberExpr); ok {
+		if aliasIdent, ok := mem.Object.(*ast.IdentExpr); ok {
+			if _, inScope := sc.lookup(aliasIdent.Name); !inScope {
+				if _, isAlias := c.resolveAliasTarget(aliasIdent.Name); isAlias {
+					if fn, ok := c.lookupFuncScoped(aliasIdent.Name, mem.Name); ok {
+						if !c.canAccessModule(fn.Module, fn.Visibility) {
+							c.addError(ex.Span, "function '%s' is private to module '%s'", mem.Name, fn.Module)
+						}
+						typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, aliasIdent.Name+"."+mem.Name)
+						r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
+						r.Span, r.Type = ex.Span, fn.ReturnType
+						return r
+					}
+					c.addError(ex.Span, "module alias '%s' has no function '%s'", aliasIdent.Name, mem.Name)
+					r := &ir.Call{FuncName: mem.Name}
+					r.Span, r.Type = ex.Span, ir.Invalid
+					return r
+				}
+			}
+		}
 	}
 
 	args := make([]ir.Expr, len(ex.Args))

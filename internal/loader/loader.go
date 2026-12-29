@@ -30,10 +30,12 @@ const (
 
 // Loader resolves multi-file Marsh imports in topological order with cycle detection.
 type Loader struct {
-	rootDir string
-	states  map[string]state
-	stack   []string
-	decls   []ast.Decl
+	rootDir     string
+	states      map[string]state
+	stack       []string
+	decls       []ast.Decl
+	aliases     map[string]map[string]string
+	unqualified map[string][]string
 }
 
 // Load parses entryPath and all transitively imported .mr files, returning a merged AST.
@@ -43,15 +45,19 @@ func Load(entryPath string) (*ast.File, error) {
 		return nil, fmt.Errorf("error: cannot resolve '%s': %w", entryPath, err)
 	}
 	l := &Loader{
-		rootDir: filepath.Dir(absEntry),
-		states:  make(map[string]state),
+		rootDir:     filepath.Dir(absEntry),
+		states:      make(map[string]state),
+		aliases:     make(map[string]map[string]string),
+		unqualified: make(map[string][]string),
 	}
 	if err := l.visit(absEntry, entryPath); err != nil {
 		return nil, err
 	}
 	return &ast.File{
-		Path:  entryPath,
-		Decls: l.decls,
+		Path:        entryPath,
+		Decls:       l.decls,
+		Aliases:     l.aliases,
+		Unqualified: l.unqualified,
 	}, nil
 }
 
@@ -98,6 +104,14 @@ func (l *Loader) visit(absPath, displayPath string) error {
 				continue
 			}
 			return err
+		}
+		if imp.Alias != "" {
+			if l.aliases[displayPath] == nil {
+				l.aliases[displayPath] = make(map[string]string)
+			}
+			l.aliases[displayPath][imp.Alias] = targetDisplay
+		} else {
+			l.unqualified[displayPath] = append(l.unqualified[displayPath], targetDisplay)
 		}
 		if err := l.visit(targetAbs, targetDisplay); err != nil {
 			return err

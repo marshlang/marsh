@@ -588,6 +588,14 @@ func (p *Parser) parseTypeRef() *ast.TypeRef {
 		Name: tok.Literal,
 	}
 
+	// Qualified module type reference: `alias.TypeName`.
+	if p.peek().Type == token.DOT && p.peekAt(1).Type == token.IDENT {
+		p.advance() // .
+		typeTok := p.advance()
+		ref.Module = ref.Name
+		ref.Name = typeTok.Literal
+	}
+
 	if p.match(token.LT) {
 		for {
 			arg := p.parseTypeRef()

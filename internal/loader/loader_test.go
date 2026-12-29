@@ -231,3 +231,60 @@ int main() {
 		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
 	}
 }
+
+func TestModuleNamespacesAndAliases(t *testing.T) {
+	dir := t.TempDir()
+	writeTempFile(t, dir, "ui/point.mr", `
+pub enum Kind { Screen }
+
+pub class Point(pub int X, pub int Y) {}
+
+pub int Sum(Point p) {
+    return p.X + p.Y;
+}
+`)
+	writeTempFile(t, dir, "math/point.mr", `
+pub enum Kind { World }
+
+pub class Point(pub int X, pub int Y) {}
+
+pub int Sum(Point p) {
+    return (p.X + p.Y) * 10;
+}
+`)
+	entry := writeTempFile(t, dir, "main.mr", `
+use std.io;
+use ui.point as ui;
+use math.point as math;
+
+int main() {
+    ui.Point a = new ui.Point(2, 3);
+    math.Point b = new math.Point(2, 3);
+    println($"ui={ui.Sum(a)}:{ui.Kind.Screen} math={math.Sum(b)}:{math.Kind.World}");
+    return 0;
+}
+`)
+	file, err := Load(entry)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := vm.New(mod)
+	m.Stdout = &out
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	want := "ui=5:Kind.Screen math=50:math_point__Kind.World\n"
+	if code != 0 || out.String() != want {
+		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
+	}
+}

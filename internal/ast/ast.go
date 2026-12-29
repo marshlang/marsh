@@ -24,9 +24,11 @@ func (v Visibility) String() string {
 
 // File is the root AST node for a single .mr source file.
 type File struct {
-	Path    string
-	Imports []*ImportDecl
-	Decls   []Decl
+	Path        string
+	Imports     []*ImportDecl
+	Decls       []Decl
+	Aliases     map[string]map[string]string // file -> alias -> target module file
+	Unqualified map[string][]string          // file -> target module files imported without alias
 }
 
 // ImportDecl represents `import a.b.c [as alias];`.
@@ -45,6 +47,7 @@ type Decl interface {
 // TypeRef represents a syntactic type annotation.
 type TypeRef struct {
 	Span     token.Span
+	Module   string // optional module alias prefix, e.g. `ui` in `ui.Point`
 	Name     string
 	TypeArgs []*TypeRef
 	Nullable bool     // T?
