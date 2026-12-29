@@ -61,11 +61,16 @@ func (v *VM) peek() bytecode.Value {
 
 // Run executes the module's main function and returns the integer exit code.
 func (v *VM) Run() (int, error) {
-	if v.mod.MainIndex < 0 || v.mod.MainIndex >= len(v.mod.Functions) {
-		return 1, fmt.Errorf("runtime error: invalid main function index")
+	return v.RunFunc(v.mod.MainIndex)
+}
+
+// RunFunc executes the function at fnIdx and returns its integer exit code (0 for non-int returns).
+func (v *VM) RunFunc(fnIdx int) (int, error) {
+	if fnIdx < 0 || fnIdx >= len(v.mod.Functions) {
+		return 1, fmt.Errorf("runtime error: invalid function index %d", fnIdx)
 	}
 
-	mainFn := v.mod.Functions[v.mod.MainIndex]
+	mainFn := v.mod.Functions[fnIdx]
 	v.frames = append(v.frames, frame{
 		fn:     mainFn,
 		locals: make([]bytecode.Value, mainFn.LocalCount),

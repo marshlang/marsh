@@ -32,8 +32,17 @@ type Compiler struct {
 	captured  map[string]bool
 }
 
-// Compile lowers a typechecked IR program into an executable bytecode module.
+// Compile lowers a typechecked IR program into an executable bytecode module requiring main().
 func Compile(prog *ir.Program) (*bytecode.Module, error) {
+	return compile(prog, true)
+}
+
+// CompileNoMain lowers a typechecked IR program without requiring a main() function.
+func CompileNoMain(prog *ir.Program) (*bytecode.Module, error) {
+	return compile(prog, false)
+}
+
+func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 	c := &Compiler{
 		prog: prog,
 		mod: &bytecode.Module{
@@ -111,7 +120,7 @@ func Compile(prog *ir.Program) (*bytecode.Module, error) {
 		c.compileFunc(fi, fn)
 	}
 
-	if c.mod.MainIndex == -1 {
+	if requireMain && c.mod.MainIndex == -1 {
 		return nil, fmt.Errorf("compile error: missing 'main' function")
 	}
 

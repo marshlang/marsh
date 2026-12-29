@@ -1,0 +1,30 @@
+use std.io;
+
+pub void Fail(string msg) {
+    eprintln($"FAIL: {msg}");
+    exit(1);
+}
+
+pub void AssertTrue(bool cond, string msg = "expected condition to be true") {
+    if !cond {
+        Fail(msg);
+    }
+}
+
+pub void AssertFalse(bool cond, string msg = "expected condition to be false") {
+    if cond {
+        Fail(msg);
+    }
+}
+
+pub void AssertEq<T>(T actual, T expected, string msg = "values are not equal") {
+    if actual != expected {
+        Fail($"{msg} (got {actual}, want {expected})");
+    }
+}
+
+pub void AssertNeq<T>(T actual, T expected, string msg = "values should not be equal") {
+    if actual == expected {
+        Fail($"{msg} (got {actual})");
+    }
+}

@@ -1,0 +1,19 @@
+use std.testing;
+use std.math;
+use std.collections;
+
+void TestMathHelpers() {
+    AssertEq(Abs(-7), 7);
+    AssertEq(Clamp(15, 0, 10), 10);
+    AssertEq(Pow(2, 5), 32);
+    AssertEq(Factorial(5), 120);
+}
+
+void TestCollections() {
+    var nums = Range(1, 6);
+    var evens = Where(nums, x => x % 2 == 0);
+    AssertEq(evens.Len(), 2);
+    AssertEq(Reduce(evens, 0, (acc, x) => acc + x), 6);
+    AssertTrue(Any(nums, x => x == 3));
+    AssertTrue(All(evens, x => x > 0));
+}
