@@ -10,6 +10,7 @@ import (
 	"github.com/marshlang/marsh/internal/checker"
 	"github.com/marshlang/marsh/internal/compiler"
 	"github.com/marshlang/marsh/internal/diag"
+	"github.com/marshlang/marsh/internal/fmtmr"
 	"github.com/marshlang/marsh/internal/ir"
 	"github.com/marshlang/marsh/internal/loader"
 	"github.com/marshlang/marsh/internal/vm"
@@ -22,6 +23,7 @@ Usage:
   marsh build <file.mr> [-o out] Compile a Marsh program to .mrb bytecode
   marsh test <file.mr>           Compile and run Test* functions in a Marsh file
   marsh check <file.mr>          Parse and typecheck a Marsh program
+  marsh fmt [-w] <file.mr>       Format a Marsh source file
   marsh disasm <file.mr|.mrb>    Disassemble bytecode
   marsh version                  Print the Marsh toolchain version
 `
@@ -61,6 +63,33 @@ func run(args []string, stdout, stderr *os.File) int {
 			return 1
 		}
 		return runTests(mod, stdout, stderr)
+	case "fmt":
+		writeBack := false
+		idx := 1
+		if len(args) > 1 && args[1] == "-w" {
+			writeBack = true
+			idx = 2
+		}
+		if len(args) <= idx {
+			fmt.Fprintf(stderr, "error: missing input file for 'fmt'\n\n%s", usage)
+			return 1
+		}
+		path := args[idx]
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: cannot read '%s': %v\n", path, err)
+			return 1
+		}
+		formatted := fmtmr.Format(string(data))
+		if writeBack {
+			if err := os.WriteFile(path, []byte(formatted), 0o644); err != nil {
+				fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", path, err)
+				return 1
+			}
+			return 0
+		}
+		fmt.Fprint(stdout, formatted)
+		return 0
 	case "build":
 		if len(args) < 2 {
 			fmt.Fprintf(stderr, "error: missing input file for 'build'\n\n%s", usage)
