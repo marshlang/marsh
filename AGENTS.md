@@ -31,3 +31,5 @@ Repository guidelines for **Marsh**.
 - Write simple, idiomatic Go with minimal external dependencies.
 - Prefer clarity, predictable performance, and fast compilation over clever abstractions.
 - Run `go test ./...` before committing Go code changes once the Go module exists.
+- Whenever the compiler/VM (`cmd/`, `internal/`) or standard library (`std/`) changes, keep the installed binary and stdlib in `PATH` up to date:
+  `go build -o ~/.local/bin/marsh ./cmd/marsh && rm -rf ~/.local/bin/std && cp -r std ~/.local/bin/std`
