@@ -1,0 +1,11 @@
+id = "marsh"
+name = "Marsh"
+version = "0.1.0"
+schema_version = 1
+authors = ["Marsh"]
+description = "Language support and LSP (marshd) for the Marsh programming language"
+repository = "https://github.com/marshlang/marsh"
+
+[language_servers.marshd]
+name = "marshd"
+languages = ["Marsh"]
