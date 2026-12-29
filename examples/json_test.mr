@@ -1,0 +1,44 @@
+use std.testing;
+use std.json;
+
+void TestParseObjectAndNavigate() {
+    var doc = ParseJson("{\"name\":\"Marsh\",\"stars\":42,\"ratio\":3.5,\"ok\":true,\"none\":null,\"tags\":[\"fast\",\"oop\"]}") or err {
+        Fail($"unexpected JSON error: {err}");
+        return;
+    };
+
+    AssertEq(doc.Get("name")?.AsString() ?? "", "Marsh");
+    AssertEq(doc.Get("stars")?.AsInt() ?? 0, 42);
+    AssertEq(doc.Get("ratio")?.AsNumber() ?? 0.0, 3.5);
+    AssertTrue(doc.Get("ok")?.AsBool() ?? false);
+    AssertEq(doc.Get("tags")?.At(0)?.AsString() ?? "", "fast");
+    AssertEq(doc.Get("tags")?.At(1)?.AsString() ?? "", "oop");
+}
+
+void TestStringifyRoundTrip() {
+    var arr = JsonArray([JsonInt(1), JsonString("hi\n"), JsonBool(false), JsonNull()]);
+    var text = StringifyJson(arr);
+    AssertEq(text, "[1,\"hi\\n\",false,null]");
+
+    var reparsed = ParseJson(text) or err {
+        Fail($"reparse failed: {err}");
+        return;
+    };
+    AssertEq(reparsed.At(0)?.AsInt() ?? 0, 1);
+    AssertEq(reparsed.At(1)?.AsString() ?? "", "hi\n");
+    AssertFalse(reparsed.At(2)?.AsBool() ?? true);
+}
+
+void TestParseErrors() {
+    var gotErr = false;
+    ParseJson("{bad}") or err {
+        gotErr = true;
+    };
+    AssertTrue(gotErr, "expected parse error for {bad}");
+
+    var trailingErr = false;
+    ParseJson("123 456") or err {
+        trailingErr = true;
+    };
+    AssertTrue(trailingErr, "expected trailing token error");
+}

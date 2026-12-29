@@ -1,0 +1,430 @@
+@error
+pub enum JsonError {
+    UnexpectedEnd,
+    UnexpectedToken,
+    InvalidNumber,
+    InvalidString,
+    InvalidEscape,
+    ExpectedColon,
+    ExpectedComma,
+}
+
+pub enum JsonKind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+pub class JsonValue(
+    pub JsonKind Kind,
+    priv bool boolVal,
+    priv int intVal,
+    priv float numVal,
+    priv bool isInt,
+    priv string strVal,
+    priv List<JsonValue> arrVal,
+    priv Map<string, JsonValue> objVal
+) {
+    pub bool? AsBool() {
+        if Kind != JsonKind.Bool {
+            return null;
+        }
+        return boolVal;
+    }
+
+    pub float? AsNumber() {
+        if Kind != JsonKind.Number {
+            return null;
+        }
+        return numVal;
+    }
+
+    pub int? AsInt() {
+        if Kind != JsonKind.Number {
+            return null;
+        }
+        if isInt {
+            return intVal;
+        }
+        return null;
+    }
+
+    pub string? AsString() {
+        if Kind != JsonKind.String {
+            return null;
+        }
+        return strVal;
+    }
+
+    pub List<JsonValue>? AsArray() {
+        if Kind != JsonKind.Array {
+            return null;
+        }
+        return arrVal;
+    }
+
+    pub Map<string, JsonValue>? AsObject() {
+        if Kind != JsonKind.Object {
+            return null;
+        }
+        return objVal;
+    }
+
+    pub JsonValue? Get(string key) {
+        if Kind != JsonKind.Object {
+            return null;
+        }
+        if !objVal.ContainsKey(key) {
+            return null;
+        }
+        return objVal[key];
+    }
+
+    pub JsonValue? At(int index) {
+        if Kind != JsonKind.Array {
+            return null;
+        }
+        if index < 0 || index >= arrVal.Len() {
+            return null;
+        }
+        return arrVal[index];
+    }
+}
+
+pub JsonValue JsonNull() {
+    List<JsonValue> emptyArr = [];
+    Map<string, JsonValue> emptyObj = {};
+    return new JsonValue(JsonKind.Null, false, 0, 0.0, false, "", emptyArr, emptyObj);
+}
+
+pub JsonValue JsonBool(bool v) {
+    List<JsonValue> emptyArr = [];
+    Map<string, JsonValue> emptyObj = {};
+    return new JsonValue(JsonKind.Bool, v, 0, 0.0, false, "", emptyArr, emptyObj);
+}
+
+pub JsonValue JsonInt(int v) {
+    List<JsonValue> emptyArr = [];
+    Map<string, JsonValue> emptyObj = {};
+    var f = parseFloat($"{v}") or 0.0;
+    return new JsonValue(JsonKind.Number, false, v, f, true, "", emptyArr, emptyObj);
+}
+
+pub JsonValue JsonNumber(float v) {
+    List<JsonValue> emptyArr = [];
+    Map<string, JsonValue> emptyObj = {};
+    return new JsonValue(JsonKind.Number, false, 0, v, false, "", emptyArr, emptyObj);
+}
+
+pub JsonValue JsonString(string v) {
+    List<JsonValue> emptyArr = [];
+    Map<string, JsonValue> emptyObj = {};
+    return new JsonValue(JsonKind.String, false, 0, 0.0, false, v, emptyArr, emptyObj);
+}
+
+pub JsonValue JsonArray(List<JsonValue> items) {
+    Map<string, JsonValue> emptyObj = {};
+    return new JsonValue(JsonKind.Array, false, 0, 0.0, false, "", items, emptyObj);
+}
+
+pub JsonValue JsonObject(Map<string, JsonValue> fields) {
+    List<JsonValue> emptyArr = [];
+    return new JsonValue(JsonKind.Object, false, 0, 0.0, false, "", emptyArr, fields);
+}
+
+bool isWhitespace(char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+bool isDigit(char ch) {
+    return match ch {
+        '0' => true,
+        '1' => true,
+        '2' => true,
+        '3' => true,
+        '4' => true,
+        '5' => true,
+        '6' => true,
+        '7' => true,
+        '8' => true,
+        '9' => true,
+        _ => false,
+    };
+}
+
+class JsonParser(priv string input) {
+    priv int pos = 0;
+
+    bool atEnd() {
+        return pos >= input.Len();
+    }
+
+    char peek() {
+        return input[pos];
+    }
+
+    void skipWs() {
+        while !atEnd() && isWhitespace(peek()) {
+            pos++;
+        }
+    }
+
+    bool matchKeyword(string kw) {
+        if pos + kw.Len() > input.Len() {
+            return false;
+        }
+        for var i = 0; i < kw.Len(); i++ {
+            if input[pos + i] != kw[i] {
+                return false;
+            }
+        }
+        pos += kw.Len();
+        return true;
+    }
+
+    string!JsonError parseStringRaw() {
+        if atEnd() || peek() != '"' {
+            fail JsonError.InvalidString;
+        }
+        pos++;
+        var out = "";
+        while !atEnd() {
+            var ch = peek();
+            pos++;
+            if ch == '"' {
+                return out;
+            }
+            if ch == '\\' {
+                if atEnd() {
+                    fail JsonError.InvalidEscape;
+                }
+                var esc = peek();
+                pos++;
+                var mapped = match esc {
+                    '"' => "\"",
+                    '\\' => "\\",
+                    '/' => "/",
+                    'n' => "\n",
+                    'r' => "\r",
+                    't' => "\t",
+                    _ => "",
+                };
+                if mapped == "" {
+                    fail JsonError.InvalidEscape;
+                }
+                out = $"{out}{mapped}";
+            } else {
+                out = $"{out}{ch}";
+            }
+        }
+        fail JsonError.UnexpectedEnd;
+    }
+
+    JsonValue!JsonError parseNumber() {
+        var raw = "";
+        var hasFloat = false;
+        if !atEnd() && peek() == '-' {
+            raw = "-";
+            pos++;
+        }
+        var digits = 0;
+        while !atEnd() && isDigit(peek()) {
+            raw = $"{raw}{peek()}";
+            pos++;
+            digits++;
+        }
+        if digits == 0 {
+            fail JsonError.InvalidNumber;
+        }
+        if !atEnd() && peek() == '.' {
+            hasFloat = true;
+            raw = $"{raw}.";
+            pos++;
+            var frac = 0;
+            while !atEnd() && isDigit(peek()) {
+                raw = $"{raw}{peek()}";
+                pos++;
+                frac++;
+            }
+            if frac == 0 {
+                fail JsonError.InvalidNumber;
+            }
+        }
+        if hasFloat {
+            var f = parseFloat(raw) or err {
+                fail JsonError.InvalidNumber;
+            };
+            return JsonNumber(f);
+        }
+        var n = parseInt(raw) or err {
+            fail JsonError.InvalidNumber;
+        };
+        return JsonInt(n);
+    }
+
+    JsonValue!JsonError parseArray() {
+        pos++; // [
+        List<JsonValue> items = [];
+        skipWs();
+        if !atEnd() && peek() == ']' {
+            pos++;
+            return JsonArray(items);
+        }
+        while true {
+            var item = ParseValue()?;
+            items.Add(item);
+            skipWs();
+            if atEnd() {
+                fail JsonError.UnexpectedEnd;
+            }
+            if peek() == ']' {
+                pos++;
+                return JsonArray(items);
+            }
+            if peek() != ',' {
+                fail JsonError.ExpectedComma;
+            }
+            pos++;
+        }
+    }
+
+    JsonValue!JsonError parseObject() {
+        pos++; // {
+        Map<string, JsonValue> fields = {};
+        skipWs();
+        if !atEnd() && peek() == '}' {
+            pos++;
+            return JsonObject(fields);
+        }
+        while true {
+            skipWs();
+            var key = parseStringRaw()?;
+            skipWs();
+            if atEnd() || peek() != ':' {
+                fail JsonError.ExpectedColon;
+            }
+            pos++;
+            var val = ParseValue()?;
+            fields.Set(key, val);
+            skipWs();
+            if atEnd() {
+                fail JsonError.UnexpectedEnd;
+            }
+            if peek() == '}' {
+                pos++;
+                return JsonObject(fields);
+            }
+            if peek() != ',' {
+                fail JsonError.ExpectedComma;
+            }
+            pos++;
+        }
+    }
+
+    pub JsonValue!JsonError ParseValue() {
+        skipWs();
+        if atEnd() {
+            fail JsonError.UnexpectedEnd;
+        }
+        var ch = peek();
+        if ch == '"' {
+            var s = parseStringRaw()?;
+            return JsonString(s);
+        }
+        if ch == '[' {
+            return parseArray();
+        }
+        if ch == '{' {
+            return parseObject();
+        }
+        if ch == '-' || isDigit(ch) {
+            return parseNumber();
+        }
+        if matchKeyword("true") {
+            return JsonBool(true);
+        }
+        if matchKeyword("false") {
+            return JsonBool(false);
+        }
+        if matchKeyword("null") {
+            return JsonNull();
+        }
+        fail JsonError.UnexpectedToken;
+    }
+
+    pub bool IsDone() {
+        skipWs();
+        return atEnd();
+    }
+}
+
+pub JsonValue!JsonError ParseJson(string input) {
+    var parser = new JsonParser(input);
+    var value = parser.ParseValue()?;
+    if !parser.IsDone() {
+        fail JsonError.UnexpectedToken;
+    }
+    return value;
+}
+
+string escapeJsonString(string s) {
+    var out = "";
+    foreach var ch in s {
+        var part = match ch {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            _ => $"{ch}",
+        };
+        out = $"{out}{part}";
+    }
+    return $"\"{out}\"";
+}
+
+pub string StringifyJson(JsonValue value) {
+    return match value.Kind {
+        JsonKind.Null => "null",
+        JsonKind.Bool => (value.AsBool() ?? false) ? "true" : "false",
+        JsonKind.Number => stringifyNumber(value),
+        JsonKind.String => escapeJsonString(value.AsString() ?? ""),
+        JsonKind.Array => stringifyArray(value.AsArray() ?? []),
+        JsonKind.Object => stringifyObject(value.AsObject() ?? {}),
+    };
+}
+
+string stringifyNumber(JsonValue value) {
+    var i = value.AsInt();
+    if i != null {
+        return $"{i}";
+    }
+    return $"{value.AsNumber() ?? 0.0}";
+}
+
+string stringifyArray(List<JsonValue> items) {
+    var out = "";
+    for var i = 0; i < items.Len(); i++ {
+        if i > 0 {
+            out = $"{out},";
+        }
+        out = $"{out}{StringifyJson(items[i])}";
+    }
+    return $"[{out}]";
+}
+
+string stringifyObject(Map<string, JsonValue> fields) {
+    var out = "";
+    var keys = fields.Keys();
+    for var i = 0; i < keys.Len(); i++ {
+        if i > 0 {
+            out = $"{out},";
+        }
+        var k = keys[i];
+        out = $"{out}{escapeJsonString(k)}:{StringifyJson(fields[k])}";
+    }
+    return $"{{{out}}}";
+}
