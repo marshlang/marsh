@@ -1547,7 +1547,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		if c.curClass != nil {
 			if m := c.lookupMethodInHierarchy(c.curClass, ident.Name); m != nil {
 				if m.IsStatic {
-					typedArgs := c.checkCallArgsWithParams(ex.Args, sc, m.Params, m.Owner+"."+m.Name)
+					typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, m.Params, m.Owner+"."+m.Name)
 					r := &ir.Call{FuncName: m.Owner + "." + m.Name, Args: typedArgs}
 					r.Span, r.Type = ex.Span, m.ReturnType
 					return r
@@ -1564,7 +1564,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			if !c.canAccessModule(fn.Module, fn.Visibility) {
 				c.addError(ex.Span, "function '%s' is private to module '%s'", ident.Name, fn.Module)
 			}
-			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, ident.Name)
+			typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, fn.Params, ident.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 			r.Span, r.Type = ex.Span, fn.ReturnType
 			return r
@@ -1583,7 +1583,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 				tArgs = c.inferTypeArgs(tmpl, ex.Args, sc)
 			}
 			fn := c.instantiateFunc(tmpl, tArgs, ex.Span)
-			typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, tmpl.Name)
+			typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, fn.Params, tmpl.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 			r.Span, r.Type = ex.Span, fn.ReturnType
 			return r
@@ -1615,7 +1615,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 					if !c.canAccess(m.Owner, m.Visibility) {
 						c.addError(ex.Span, "static method '%s.%s' is not accessible", m.Owner, m.Name)
 					}
-					typedArgs := c.checkCallArgsWithParams(ex.Args, sc, m.Params, m.Owner+"."+m.Name)
+					typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, m.Params, m.Owner+"."+m.Name)
 					r := &ir.Call{FuncName: m.Owner + "." + m.Name, Args: typedArgs}
 					r.Span, r.Type = ex.Span, m.ReturnType
 					return r
@@ -1625,7 +1625,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 						if !c.canAccessModule(fn.Module, fn.Visibility) {
 							c.addError(ex.Span, "function '%s' is private to module '%s'", mem.Name, fn.Module)
 						}
-						typedArgs := c.checkCallArgsWithParams(ex.Args, sc, fn.Params, aliasIdent.Name+"."+mem.Name)
+						typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, fn.Params, aliasIdent.Name+"."+mem.Name)
 						r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 						r.Span, r.Type = ex.Span, fn.ReturnType
 						return r
@@ -1698,7 +1698,7 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			if !c.canAccess(cls.Name, m.Visibility) {
 				c.addError(ex.Span, "method '%s.%s' is not accessible", cls.Name, m.Name)
 			}
-			r.Args = c.checkCallArgsWithParams(ex.Args, sc, m.Params, cls.Name+"."+m.Name)
+			r.Args = c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, m.Params, cls.Name+"."+m.Name)
 			if mem.Safe {
 				r.Type = ir.NewNullable(m.ReturnType)
 			} else {
@@ -1835,6 +1835,84 @@ func (c *Checker) recordCaptureIfOuter(name string, curScope *scope) {
 		top.seen[name] = true
 		top.captures = append(top.captures, name)
 	}
+}
+
+func hasNamedArgs(names []string) bool {
+	for _, n := range names {
+		if n != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) checkCallArgsWithParamsNamed(astArgs []ast.Expr, argNames []string, sc *scope, params []ir.Param, callee string) []ir.Expr {
+	if !hasNamedArgs(argNames) {
+		return c.checkCallArgsWithParams(astArgs, sc, params, callee)
+	}
+	out := make([]ir.Expr, len(params))
+	filled := make([]bool, len(params))
+	sawNamed := false
+	posIdx := 0
+
+	for i, arg := range astArgs {
+		name := ""
+		if i < len(argNames) {
+			name = argNames[i]
+		}
+		var targetIdx int
+		if name == "" {
+			if sawNamed {
+				c.addError(arg.GetSpan(), "positional argument cannot follow named arguments in call to '%s'", callee)
+				continue
+			}
+			if posIdx >= len(params) {
+				c.addError(arg.GetSpan(), "too many arguments to '%s'", callee)
+				continue
+			}
+			targetIdx = posIdx
+			posIdx++
+		} else {
+			sawNamed = true
+			targetIdx = -1
+			for j, p := range params {
+				if p.Name == name {
+					targetIdx = j
+					break
+				}
+			}
+			if targetIdx == -1 {
+				c.addError(arg.GetSpan(), "unknown named argument '%s' in call to '%s'", name, callee)
+				continue
+			}
+		}
+		if filled[targetIdx] {
+			c.addError(arg.GetSpan(), "duplicate argument for parameter '%s' in call to '%s'", params[targetIdx].Name, callee)
+			continue
+		}
+		val := c.checkExprExpected(arg, sc, params[targetIdx].Type)
+		if !c.isAssignableExpr(params[targetIdx].Type, val) {
+			c.addError(arg.GetSpan(), "argument '%s' to '%s': expected '%s', got '%s'", params[targetIdx].Name, callee, params[targetIdx].Type, val.ExprType())
+		}
+		out[targetIdx] = val
+		filled[targetIdx] = true
+	}
+
+	for j, p := range params {
+		if filled[j] {
+			continue
+		}
+		if p.Default != nil {
+			out[j] = p.Default
+		} else {
+			var sp token.Span
+			if len(astArgs) > 0 {
+				sp = astArgs[0].GetSpan()
+			}
+			c.addError(sp, "missing required argument '%s' in call to '%s'", p.Name, callee)
+		}
+	}
+	return out
 }
 
 func (c *Checker) checkCallArgsWithParams(astArgs []ast.Expr, sc *scope, params []ir.Param, callee string) []ir.Expr {

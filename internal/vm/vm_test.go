@@ -1350,3 +1350,24 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunNamedArguments(t *testing.T) {
+	src := `
+string Greet(string name, string prefix = "Hello", string suffix = "!") => $"{prefix}, {name}{suffix}";
+
+int main() {
+    println(Greet(name: "Ada", suffix: "?"));
+    println(Greet("Ada", suffix: "..."));
+    println(Greet(prefix: "Yo", name: "Marsh"));
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "Hello, Ada?\nHello, Ada...\nYo, Marsh!\n"
+	if stdout != want {
+		t.Errorf("got stdout %q, want %q", stdout, want)
+	}
+}

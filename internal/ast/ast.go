@@ -465,6 +465,7 @@ type CallExpr struct {
 	Callee   Expr
 	TypeArgs []*TypeRef
 	Args     []Expr
+	ArgNames []string // parallel to Args; empty string for positional args
 }
 
 func (*CallExpr) exprNode()           {}

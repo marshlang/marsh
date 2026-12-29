@@ -1073,15 +1073,15 @@ func (p *Parser) parsePostfix() ast.Expr {
 		case token.LT:
 			if tArgs := p.tryParseCallTypeArgs(); tArgs != nil {
 				tok := p.advance() // (
-				args := p.parseArgList()
-				expr = &ast.CallExpr{Span: tok.Span, Callee: expr, TypeArgs: tArgs, Args: args}
+				args, names := p.parseNamedArgList()
+				expr = &ast.CallExpr{Span: tok.Span, Callee: expr, TypeArgs: tArgs, Args: args, ArgNames: names}
 				continue
 			}
 			return expr
 		case token.LPAREN:
 			tok := p.advance()
-			args := p.parseArgList()
-			expr = &ast.CallExpr{Span: tok.Span, Callee: expr, Args: args}
+			args, names := p.parseNamedArgList()
+			expr = &ast.CallExpr{Span: tok.Span, Callee: expr, Args: args, ArgNames: names}
 		case token.DOT:
 			tok := p.advance()
 			nameTok, ok := p.expect(token.IDENT, "expected member name after '.'")
@@ -1157,6 +1157,27 @@ func (p *Parser) tryParseCallTypeArgs() []*ast.TypeRef {
 		return nil
 	}
 	return args
+}
+
+func (p *Parser) parseNamedArgList() ([]ast.Expr, []string) {
+	var args []ast.Expr
+	var names []string
+	if p.peek().Type != token.RPAREN {
+		for {
+			name := ""
+			if p.peek().Type == token.IDENT && p.peekAt(1).Type == token.COLON {
+				name = p.advance().Literal
+				p.advance() // :
+			}
+			args = append(args, p.parseExpr())
+			names = append(names, name)
+			if !p.match(token.COMMA) {
+				break
+			}
+		}
+	}
+	p.expect(token.RPAREN, "expected ')' after arguments")
+	return args, names
 }
 
 func (p *Parser) parseArgList() []ast.Expr {
