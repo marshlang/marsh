@@ -1280,3 +1280,45 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunRuntimeStackTrace(t *testing.T) {
+	src := `
+int Inner(int x) {
+    return 10 / x;
+}
+
+int Middle() {
+    return Inner(0);
+}
+
+int main() {
+    return Middle();
+}
+`
+	tokens, lexErrs := lexer.New("trace.mr", src).Tokenize()
+	if len(lexErrs) != 0 {
+		t.Fatalf("lex errors: %v", lexErrs)
+	}
+	file, parseErrs := parser.New("trace.mr", tokens).ParseFile()
+	if len(parseErrs) != 0 {
+		t.Fatalf("parse errors: %v", parseErrs)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	_, runErr := New(mod).Run()
+	if runErr == nil {
+		t.Fatal("expected division by zero runtime error")
+	}
+	msg := runErr.Error()
+	for _, want := range []string{"division by zero", "stack trace:", "at Inner", "at Middle", "at main"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("expected %q in error:\n%s", want, msg)
+		}
+	}
+}

@@ -48,6 +48,28 @@ func New(mod *bytecode.Module) *VM {
 	}
 }
 
+func (v *VM) runtimeError(line int, format string, args ...any) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "line %d: runtime error: ", line)
+	fmt.Fprintf(&b, format, args...)
+	if len(v.frames) > 0 {
+		b.WriteString("\nstack trace:")
+		for i := len(v.frames) - 1; i >= 0; i-- {
+			fr := v.frames[i]
+			pc := fr.pc - 1
+			if pc < 0 {
+				pc = 0
+			}
+			frLine := 0
+			if pc < len(fr.fn.Code) {
+				frLine = fr.fn.Code[pc].Line
+			}
+			fmt.Fprintf(&b, "\n  at %s (line %d)", fr.fn.Name, frLine)
+		}
+	}
+	return errors.New(b.String())
+}
+
 func (v *VM) push(val bytecode.Value) {
 	v.stack = append(v.stack, val)
 }
@@ -121,14 +143,14 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 		case bytecode.OpGetCell:
 			cell := v.pop()
 			if cell.Kind != bytecode.ValCell || cell.Cell == nil {
-				return 1, fmt.Errorf("line %d: runtime error: invalid closure cell", ins.Line)
+				return 1, v.runtimeError(ins.Line, "invalid closure cell")
 			}
 			v.push(cell.Cell.Val)
 		case bytecode.OpSetCell:
 			val := v.pop()
 			cell := v.pop()
 			if cell.Kind != bytecode.ValCell || cell.Cell == nil {
-				return 1, fmt.Errorf("line %d: runtime error: invalid closure cell", ins.Line)
+				return 1, v.runtimeError(ins.Line, "invalid closure cell")
 			}
 			cell.Cell.Val = val
 
@@ -152,7 +174,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			name := fr.fn.Constants[ins.A].Str
 			obj := v.pop()
 			if obj.Kind != bytecode.ValObject || obj.Obj == nil {
-				return 1, fmt.Errorf("line %d: runtime error: cannot read field '%s' on %s", ins.Line, name, obj.String())
+				return 1, v.runtimeError(ins.Line, "cannot read field '%s' on %s", name, obj.String())
 			}
 			val, ok := obj.Obj.Fields[name]
 			if !ok {
@@ -165,7 +187,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			val := v.pop()
 			obj := v.pop()
 			if obj.Kind != bytecode.ValObject || obj.Obj == nil {
-				return 1, fmt.Errorf("line %d: runtime error: cannot set field '%s' on %s", ins.Line, name, obj.String())
+				return 1, v.runtimeError(ins.Line, "cannot set field '%s' on %s", name, obj.String())
 			}
 			obj.Obj.Fields[name] = val
 
@@ -205,7 +227,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			case bytecode.ValList:
 				i := int(idx.Int)
 				if obj.List == nil || i < 0 || i >= len(obj.List.Items) {
-					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range", ins.Line, i)
+					return 1, v.runtimeError(ins.Line, "list index %d out of range", i)
 				}
 				v.push(obj.List.Items[i])
 			case bytecode.ValMap:
@@ -218,11 +240,11 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				rs := []rune(obj.Str)
 				i := int(idx.Int)
 				if i < 0 || i >= len(rs) {
-					return 1, fmt.Errorf("line %d: runtime error: string index %d out of range", ins.Line, i)
+					return 1, v.runtimeError(ins.Line, "string index %d out of range", i)
 				}
 				v.push(bytecode.CharValue(rs[i]))
 			default:
-				return 1, fmt.Errorf("line %d: runtime error: cannot index into %s", ins.Line, obj.String())
+				return 1, v.runtimeError(ins.Line, "cannot index into %s", obj.String())
 			}
 
 		case bytecode.OpSetIndex:
@@ -233,7 +255,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			case bytecode.ValList:
 				i := int(idx.Int)
 				if obj.List == nil || i < 0 || i >= len(obj.List.Items) {
-					return 1, fmt.Errorf("line %d: runtime error: list index %d out of range", ins.Line, i)
+					return 1, v.runtimeError(ins.Line, "list index %d out of range", i)
 				}
 				obj.List.Items[i] = val
 			case bytecode.ValMap:
@@ -255,7 +277,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 					hi = int(endVal.Int)
 				}
 				if lo < 0 || hi > len(items) || lo > hi {
-					return 1, fmt.Errorf("line %d: runtime error: list slice [%d..%d] out of range (len=%d)", ins.Line, lo, hi, len(items))
+					return 1, v.runtimeError(ins.Line, "list slice [%d..%d] out of range (len=%d)", lo, hi, len(items))
 				}
 				copied := make([]bytecode.Value, hi-lo)
 				copy(copied, items[lo:hi])
@@ -270,11 +292,11 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 					hi = int(endVal.Int)
 				}
 				if lo < 0 || hi > len(rs) || lo > hi {
-					return 1, fmt.Errorf("line %d: runtime error: string slice [%d..%d] out of range (len=%d)", ins.Line, lo, hi, len(rs))
+					return 1, v.runtimeError(ins.Line, "string slice [%d..%d] out of range (len=%d)", lo, hi, len(rs))
 				}
 				v.push(bytecode.StringValue(string(rs[lo:hi])))
 			default:
-				return 1, fmt.Errorf("line %d: runtime error: cannot slice %s", ins.Line, obj.String())
+				return 1, v.runtimeError(ins.Line, "cannot slice %s", obj.String())
 			}
 
 		case bytecode.OpAdd:
@@ -304,14 +326,14 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 				v.push(bytecode.FloatValue(asFloat(l) / asFloat(r)))
 			} else {
 				if r.Int == 0 {
-					return 1, fmt.Errorf("line %d: runtime error: division by zero", ins.Line)
+					return 1, v.runtimeError(ins.Line, "division by zero")
 				}
 				v.push(bytecode.IntValue(l.Int / r.Int))
 			}
 		case bytecode.OpMod:
 			r, l := v.pop(), v.pop()
 			if r.Int == 0 {
-				return 1, fmt.Errorf("line %d: runtime error: modulo by zero", ins.Line)
+				return 1, v.runtimeError(ins.Line, "modulo by zero")
 			}
 			v.push(bytecode.IntValue(l.Int % r.Int))
 		case bytecode.OpNeg:
@@ -378,11 +400,11 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			}
 			recv := args[0]
 			if recv.Kind != bytecode.ValObject || recv.Obj == nil {
-				return 1, fmt.Errorf("line %d: runtime error: cannot call method '%s' on %s", ins.Line, methodName, recv.String())
+				return 1, v.runtimeError(ins.Line, "cannot call method '%s' on %s", methodName, recv.String())
 			}
 			fnIdx, ok := v.resolveMethod(recv.Obj.ClassName, methodName)
 			if !ok {
-				return 1, fmt.Errorf("line %d: runtime error: class '%s' has no method '%s'", ins.Line, recv.Obj.ClassName, methodName)
+				return 1, v.runtimeError(ins.Line, "class '%s' has no method '%s'", recv.Obj.ClassName, methodName)
 			}
 			fn := v.mod.Functions[fnIdx]
 			locals := make([]bytecode.Value, fn.LocalCount)
@@ -397,7 +419,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			}
 			res, err := v.callNative(name, args)
 			if err != nil {
-				return 1, fmt.Errorf("line %d: %w", ins.Line, err)
+				return 1, v.runtimeError(ins.Line, "%s", strings.TrimPrefix(err.Error(), "runtime error: "))
 			}
 			if v.exited {
 				return v.exitCode, nil
@@ -421,7 +443,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			}
 			callee := v.pop()
 			if callee.Kind != bytecode.ValClosure || callee.Closure == nil {
-				return 1, fmt.Errorf("line %d: runtime error: cannot call non-function value %s", ins.Line, callee.String())
+				return 1, v.runtimeError(ins.Line, "cannot call non-function value %s", callee.String())
 			}
 			fn := v.mod.Functions[callee.Closure.FuncIndex]
 			locals := make([]bytecode.Value, fn.LocalCount)
@@ -453,7 +475,7 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 			v.push(bytecode.BoolValue(v.isInstanceOf(val, targetName)))
 
 		default:
-			return 1, fmt.Errorf("line %d: runtime error: unknown opcode %s", ins.Line, ins.Op)
+			return 1, v.runtimeError(ins.Line, "unknown opcode %s", ins.Op)
 		}
 	}
 
