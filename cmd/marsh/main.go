@@ -13,16 +13,18 @@ import (
 	"github.com/marshlang/marsh/internal/fmtmr"
 	"github.com/marshlang/marsh/internal/ir"
 	"github.com/marshlang/marsh/internal/loader"
+	"github.com/marshlang/marsh/internal/project"
 	"github.com/marshlang/marsh/internal/vm"
 )
 
 const usage = `Marsh - lightweight object-oriented programming language
 
 Usage:
-  marsh run <file.mr|.mrb>       Execute a Marsh program or compiled bytecode
-  marsh build <file.mr> [-o out] Compile a Marsh program to .mrb bytecode
-  marsh test <file.mr>           Compile and run Test* functions in a Marsh file
-  marsh check <file.mr>          Parse and typecheck a Marsh program
+  marsh new <name>               Create a new Marsh project with marsh.toml
+  marsh run [file.mr|.mrb]       Execute a project or Marsh file/bytecode
+  marsh build [file.mr] [-o out] Compile a project or file to .mrb bytecode
+  marsh test [file.mr]           Run Test* functions in a project or file
+  marsh check [file.mr]          Parse and typecheck a project or file
   marsh fmt [-w] <file.mr>       Format a Marsh source file
   marsh disasm <file.mr|.mrb>    Disassemble bytecode
   marsh version                  Print the Marsh toolchain version
@@ -49,8 +51,33 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 0
 	case "test":
 		if len(args) < 2 {
-			fmt.Fprintf(stderr, "error: missing input file for 'test'\n\n%s", usage)
-			return 1
+			if _, err := project.Load("."); err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			matches, _ := filepath.Glob(filepath.Join("src", "*_test.mr"))
+			if len(matches) == 0 {
+				fmt.Fprintln(stdout, "no src/*_test.mr files found")
+				return 0
+			}
+			overall := 0
+			for _, mPath := range matches {
+				prog, ok := frontend(mPath, stderr)
+				if !ok {
+					overall = 1
+					continue
+				}
+				mod, err := compiler.CompileNoMain(prog)
+				if err != nil {
+					fmt.Fprintf(stderr, "%v\n", err)
+					overall = 1
+					continue
+				}
+				if code := runTests(mod, stdout, stderr); code != 0 {
+					overall = 1
+				}
+			}
+			return overall
 		}
 		path := args[1]
 		prog, ok := frontend(path, stderr)
@@ -63,6 +90,17 @@ func run(args []string, stdout, stderr *os.File) int {
 			return 1
 		}
 		return runTests(mod, stdout, stderr)
+	case "new":
+		if len(args) < 2 {
+			fmt.Fprintf(stderr, "error: missing project name for 'new'\n\n%s", usage)
+			return 1
+		}
+		if err := project.Scaffold(args[1]); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "created project: %s\n", args[1])
+		return 0
 	case "fmt":
 		writeBack := false
 		idx := 1
@@ -91,14 +129,21 @@ func run(args []string, stdout, stderr *os.File) int {
 		fmt.Fprint(stdout, formatted)
 		return 0
 	case "build":
+		var path, outPath string
 		if len(args) < 2 {
-			fmt.Fprintf(stderr, "error: missing input file for 'build'\n\n%s", usage)
-			return 1
-		}
-		path := args[1]
-		outPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".mrb"
-		if len(args) >= 4 && args[2] == "-o" {
-			outPath = args[3]
+			cfg, err := project.Load(".")
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			path = cfg.Entry
+			outPath = cfg.Out
+		} else {
+			path = args[1]
+			outPath = strings.TrimSuffix(path, filepath.Ext(path)) + ".mrb"
+			if len(args) >= 4 && args[2] == "-o" {
+				outPath = args[3]
+			}
 		}
 		prog, ok := frontend(path, stderr)
 		if !ok {
@@ -114,6 +159,12 @@ func run(args []string, stdout, stderr *os.File) int {
 			fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
+		if dir := filepath.Dir(outPath); dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				fmt.Fprintf(stderr, "error: cannot create directory '%s': %v\n", dir, err)
+				return 1
+			}
+		}
 		if err := os.WriteFile(outPath, data, 0o644); err != nil {
 			fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)
 			return 1
@@ -121,11 +172,23 @@ func run(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stdout, "built: %s\n", outPath)
 		return 0
 	case "check", "disasm", "run":
+		var path string
+		extraArgsStart := 2
 		if len(args) < 2 {
-			fmt.Fprintf(stderr, "error: missing input file for '%s'\n\n%s", args[0], usage)
-			return 1
+			if args[0] == "disasm" {
+				fmt.Fprintf(stderr, "error: missing input file for '%s'\n\n%s", args[0], usage)
+				return 1
+			}
+			cfg, err := project.Load(".")
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			path = cfg.Entry
+			extraArgsStart = 1
+		} else {
+			path = args[1]
 		}
-		path := args[1]
 		var mod *bytecode.Module
 		if args[0] != "check" && strings.HasSuffix(path, ".mrb") {
 			data, err := os.ReadFile(path)
@@ -161,8 +224,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		machine := vm.New(mod)
 		machine.Stdout = stdout
 		machine.Stderr = stderr
-		if len(args) > 2 {
-			machine.Args = args[2:]
+		if len(args) > extraArgsStart {
+			machine.Args = args[extraArgsStart:]
 		}
 		code, err := machine.Run()
 		if err != nil {
