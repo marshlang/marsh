@@ -1,0 +1,167 @@
+use std.io;
+use std.fs;
+use std.json;
+use std.collections;
+use std.math;
+
+@error
+enum NoteError {
+    EmptyTitle,
+    NotFound,
+}
+
+record NoteMeta(int Id, string Tag);
+
+interface Displayable {
+    string Display();
+}
+
+class Note(pub NoteMeta Meta, pub string Title, pub bool Done = false) : Displayable {
+    pub string Status => Done ? "x" : " ";
+    pub string Display() => $"[{Status}] #{Meta.Id} ({Meta.Tag}) {Title}";
+
+    pub static Note Create(int id, string title, string tag = "general") =>
+        new Note(new NoteMeta(id, tag), title, false);
+}
+
+class Notebook {
+    priv List<Note> notes = [];
+    pub int TotalAdded { get; priv set; } = 0;
+
+    pub Note!NoteError Add(string rawTitle, string tag = "general") {
+        var title = rawTitle.Trim();
+        if title.Len() == 0 {
+            fail NoteError.EmptyTitle;
+        }
+        TotalAdded++;
+        var note = Note.Create(TotalAdded, title, tag);
+        notes.Add(note);
+        return note;
+    }
+
+    pub void!NoteError MarkDone(int id) {
+        for var i = 0; i < notes.Len(); i++ {
+            if notes[i].Meta.Id == id {
+                var old = notes[i];
+                notes[i] = new Note(old.Meta, old.Title, true);
+                return;
+            }
+        }
+        fail NoteError.NotFound;
+    }
+
+    pub List<Note> All() => notes;
+
+    pub (int, int) Stats() {
+        var done = notes.Where(n => n.Done).Len();
+        return (notes.Len(), done);
+    }
+
+    pub string ToJson() {
+        List<JsonValue> arr = [];
+        foreach var n in notes {
+            Map<string, JsonValue> obj = {};
+            obj.Set("id", JsonInt(n.Meta.Id));
+            obj.Set("title", JsonString(n.Title));
+            obj.Set("tag", JsonString(n.Meta.Tag));
+            obj.Set("done", JsonBool(n.Done));
+            arr.Add(JsonObject(obj));
+        }
+        return StringifyJson(JsonArray(arr));
+    }
+}
+
+string SizeLabel(int count) => match count {
+    0 => "empty",
+    1, 2 => "tiny",
+    _ when count >= 3 && count < 10 => "small",
+    _ => "large",
+};
+
+int main() {
+    defer println("== done ==");
+
+    var book = new Notebook();
+    book.Add("   ") or err {
+        println($"Validation ok: {err}");
+    };
+
+    var n1 = book.Add(rawTitle: "  Write Marsh app  ", tag: "code") or err {
+        eprintln($"add failed: {err}");
+        return 1;
+    };
+    var n2 = book.Add("Test JSON round-trip", tag: "json") or err {
+        eprintln($"add failed: {err}");
+        return 1;
+    };
+    var n3 = book.Add("Ship v0.1", tag: "release") or err {
+        eprintln($"add failed: {err}");
+        return 1;
+    };
+
+    book.MarkDone(n1.Meta.Id) or err {
+        eprintln($"done failed: {err}");
+        return 1;
+    };
+
+    // Tuple destructuring + match with multi-pattern & guard.
+    var (total, done) = book.Stats();
+    println($"Notebook ({SizeLabel(total)}): {done}/{total} done, latest=#{book.All()[-1].Meta.Id}");
+
+    // Extension methods + chaining + lambda closure counter.
+    var shown = 0;
+    var titles = book.All()
+        .Where(n => !n.Done)
+        .Select(n => {
+            shown++;
+            return n.Title;
+        });
+    println($"Pending ({shown}): {titles}");
+
+    // Interface + `is` pattern binding.
+    Displayable item = n2;
+    if item is Note bound {
+        println($"Pattern bound: {bound.Display()}");
+    }
+
+    // Record equality.
+    println($"Same meta: {new NoteMeta(2, "json") == n2.Meta}");
+
+    // Raw multiline JSON string + ParseJson + ?. + ??.
+    var seedJson = """
+    {"project": "Marsh", "notes": 3}
+    """;
+    var seed = ParseJson(seedJson) or err {
+        eprintln($"seed json error: {err}");
+        return 1;
+    };
+    println($"Seed project: {seed.Get("project")?.AsString() ?? "?"}");
+
+    // Round-trip our notebook through std.json.
+    var serialized = book.ToJson();
+    var parsed = ParseJson(serialized) or err {
+        eprintln($"round-trip json error: {err}");
+        return 1;
+    };
+    var thirdTitle = parsed.At(2)?.Get("title")?.AsString() ?? "?";
+    println($"JSON round-trip[2]: {thirdTitle} (total items={parsed.AsArray()?.Len() ?? 0})");
+
+    // Concurrency: spawn + Chan<string> + foreach.
+    var ch = new Chan<string>(3);
+    spawn {
+        foreach var i in 0..3 {
+            ch.Send($"worker-{i}");
+        }
+        ch.Close();
+    };
+    var workers = "";
+    foreach var msg in ch {
+        workers = workers == "" ? msg : $"{workers},{msg}";
+    }
+    println($"Workers: {workers}");
+
+    // Check unused var guard on n3 via slicing.
+    var firstTwo = book.All()[..2];
+    println($"First two count: {firstTwo.Len()}, third id: {n3.Meta.Id}");
+    return 0;
+}
