@@ -49,7 +49,15 @@ func (s *Server) Serve(r io.Reader) error {
 	}
 }
 
-func (s *Server) handle(req *Request) bool {
+func (s *Server) handle(req *Request) (exit bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if len(req.ID) > 0 {
+				s.reply(req.ID, nil)
+			}
+			exit = false
+		}
+	}()
 	switch req.Method {
 	case "initialize":
 		s.reply(req.ID, map[string]any{

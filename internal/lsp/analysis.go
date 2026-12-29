@@ -227,17 +227,20 @@ func (s *Server) analyze(uri, src string) *docAnalysis {
 
 	// Run typechecker only if lexing/parsing had no errors.
 	if len(res.diagnostics) == 0 {
-		_, checkErrs := checker.New().CheckFile(merged)
-		for _, e := range checkErrs {
-			if e.Span.File == path || e.Span.File == "" {
-				res.diagnostics = append(res.diagnostics, Diagnostic{
-					Range:    spanToRange(e.Span, 1),
-					Severity: 1,
-					Source:   "marsh",
-					Message:  e.Message,
-				})
+		func() {
+			defer func() { _ = recover() }()
+			_, checkErrs := checker.New().CheckFile(merged)
+			for _, e := range checkErrs {
+				if e.Span.File == path || e.Span.File == "" {
+					res.diagnostics = append(res.diagnostics, Diagnostic{
+						Range:    spanToRange(e.Span, 1),
+						Severity: 1,
+						Source:   "marsh",
+						Message:  e.Message,
+					})
+				}
 			}
-		}
+		}()
 	}
 
 	return res
