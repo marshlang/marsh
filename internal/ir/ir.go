@@ -346,6 +346,13 @@ type Fail struct {
 
 func (*Fail) irStmt() {}
 
+type Defer struct {
+	Span token.Span
+	Stmt Stmt
+}
+
+func (*Defer) irStmt() {}
+
 type Break struct {
 	Span token.Span
 }

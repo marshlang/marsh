@@ -30,6 +30,8 @@ type Compiler struct {
 	inMethod  bool
 	loops     []loopCtx
 	captured  map[string]bool
+	defers    []ir.Stmt
+	inDefer   bool
 }
 
 // Compile lowers a typechecked IR program into an executable bytecode module requiring main().
@@ -141,6 +143,7 @@ func (c *Compiler) compileMethod(fi *bytecode.FuncInfo, m *ir.Method) {
 	c.depth = 0
 	c.inMethod = true
 	c.loops = nil
+	c.defers = nil
 	c.captured = collectCapturedNames(m.Body, nil)
 
 	if !m.IsStatic {
@@ -156,6 +159,7 @@ func (c *Compiler) compileMethod(fi *bytecode.FuncInfo, m *ir.Method) {
 		}
 	}
 	c.compileBlock(m.Body)
+	c.emitDefers(0)
 	fi.Emit(bytecode.OpNull, 0, 0, 0)
 	fi.Emit(bytecode.OpReturn, 0, 0, 0)
 	fi.LocalCount = len(c.locals)
@@ -167,6 +171,7 @@ func (c *Compiler) compileFunc(fi *bytecode.FuncInfo, fn *ir.Func) {
 	c.depth = 0
 	c.inMethod = false
 	c.loops = nil
+	c.defers = nil
 	c.captured = collectCapturedNames(fn.Body, nil)
 
 	for _, p := range fn.Params {
@@ -179,6 +184,7 @@ func (c *Compiler) compileFunc(fi *bytecode.FuncInfo, fn *ir.Func) {
 		}
 	}
 	c.compileBlock(fn.Body)
+	c.emitDefers(0)
 	fi.Emit(bytecode.OpNull, 0, 0, 0)
 	fi.Emit(bytecode.OpReturn, 0, 0, 0)
 	fi.LocalCount = len(c.locals)
@@ -352,6 +358,20 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 		}
 		c.endScope()
 	case *ir.Return:
+		if len(c.defers) > 0 && !c.inDefer {
+			if st.Value != nil {
+				retSlot := c.addLocal("")
+				c.compileExpr(st.Value)
+				c.fn.Emit(bytecode.OpStoreLocal, retSlot, 0, st.Span.Line)
+				c.emitDefers(st.Span.Line)
+				c.fn.Emit(bytecode.OpLoadLocal, retSlot, 0, st.Span.Line)
+			} else {
+				c.emitDefers(st.Span.Line)
+				c.fn.Emit(bytecode.OpNull, 0, 0, st.Span.Line)
+			}
+			c.fn.Emit(bytecode.OpReturn, 0, 0, st.Span.Line)
+			return
+		}
 		if st.Value != nil {
 			c.compileExpr(st.Value)
 		} else {
@@ -359,8 +379,21 @@ func (c *Compiler) compileStmt(s ir.Stmt) {
 		}
 		c.fn.Emit(bytecode.OpReturn, 0, 0, st.Span.Line)
 	case *ir.Fail:
+		if len(c.defers) > 0 && !c.inDefer {
+			errSlot := c.addLocal("")
+			c.compileExpr(st.Value)
+			c.fn.Emit(bytecode.OpStoreLocal, errSlot, 0, st.Span.Line)
+			c.emitDefers(st.Span.Line)
+			c.fn.Emit(bytecode.OpLoadLocal, errSlot, 0, st.Span.Line)
+			c.fn.Emit(bytecode.OpFail, 0, 0, st.Span.Line)
+			return
+		}
 		c.compileExpr(st.Value)
 		c.fn.Emit(bytecode.OpFail, 0, 0, st.Span.Line)
+	case *ir.Defer:
+		if st.Stmt != nil {
+			c.defers = append(c.defers, st.Stmt)
+		}
 	case *ir.Break:
 		if len(c.loops) > 0 {
 			patch := c.fn.Emit(bytecode.OpJump, 0, 0, st.Span.Line)
@@ -683,6 +716,16 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		c.fn.Emit(bytecode.OpGetIndex, 0, 0, line)
 	case *ir.Propagate:
 		c.compileExpr(ex.Expr)
+		if len(c.defers) > 0 && !c.inDefer {
+			jumpOk := c.fn.Emit(bytecode.OpJumpIfOk, 0, 0, line)
+			errSlot := c.addLocal("")
+			c.fn.Emit(bytecode.OpStoreLocal, errSlot, 0, line)
+			c.emitDefers(line)
+			c.fn.Emit(bytecode.OpLoadLocal, errSlot, 0, line)
+			c.fn.Emit(bytecode.OpFail, 0, 0, line)
+			c.fn.Code[jumpOk].A = len(c.fn.Code)
+			return
+		}
 		c.fn.Emit(bytecode.OpPropagate, 0, 0, line)
 	case *ir.Ternary:
 		c.compileExpr(ex.Cond)
@@ -764,12 +807,14 @@ func (c *Compiler) compileLambda(ex *ir.Lambda) {
 	savedInMethod := c.inMethod
 	savedLoops := c.loops
 	savedCaptured := c.captured
+	savedDefers := c.defers
 
 	c.fn = lamFi
 	c.locals = nil
 	c.depth = 0
 	c.inMethod = false
 	c.loops = nil
+	c.defers = nil
 	c.captured = collectCapturedNames(ex.Body, ex.Expr)
 
 	for _, capName := range ex.Captures {
@@ -805,6 +850,7 @@ func (c *Compiler) compileLambda(ex *ir.Lambda) {
 	c.inMethod = savedInMethod
 	c.loops = savedLoops
 	c.captured = savedCaptured
+	c.defers = savedDefers
 
 	// Push captured cell references onto the enclosing frame's stack, then build the closure.
 	for _, capName := range ex.Captures {
@@ -966,6 +1012,18 @@ func (c *Compiler) emitBaseConstructorArgs(className string, line int) {
 		c.locals[i].name = ""
 	}
 	c.fn.Emit(bytecode.OpLoadLocal, objSlot, 0, line)
+}
+
+func (c *Compiler) emitDefers(line int) {
+	if len(c.defers) == 0 || c.inDefer {
+		return
+	}
+	c.inDefer = true
+	saved := c.defers
+	for i := len(saved) - 1; i >= 0; i-- {
+		c.compileStmt(saved[i])
+	}
+	c.inDefer = false
 }
 
 func (c *Compiler) compileStaticInits(prog *ir.Program) {

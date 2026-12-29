@@ -1076,6 +1076,8 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 			c.addError(st.Span, "cannot fail with '%s', expected error type '%s'", val.ExprType(), c.curRetType.Err)
 		}
 		return &ir.Fail{Span: st.Span, Value: val}
+	case *ast.DeferStmt:
+		return &ir.Defer{Span: st.Span, Stmt: c.checkStmt(st.Stmt, sc)}
 	case *ast.BreakStmt:
 		if c.loopDepth == 0 {
 			c.addError(st.Span, "'break' outside of loop")

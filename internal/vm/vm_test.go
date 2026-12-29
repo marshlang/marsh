@@ -1106,3 +1106,56 @@ int main() {
 		t.Errorf("got stdout %q, want %q", stdout, want)
 	}
 }
+
+func TestRunDefer(t *testing.T) {
+	src := `
+@error enum Err { Boom }
+
+int!Err FailWithDefer() {
+    defer println("cleanup-fail");
+    println("before-fail");
+    fail Err.Boom;
+}
+
+int!Err PropagateWithDefer() {
+    defer {
+        println("cleanup-prop");
+    }
+    var x = FailWithDefer()?;
+    return x;
+}
+
+int ReturnOrder() {
+    defer println("second");
+    defer println("first");
+    println("body");
+    return 42;
+}
+
+int main() {
+    var r = ReturnOrder();
+    println($"ret={r}");
+    PropagateWithDefer() or err {
+        println($"caught={err}");
+    };
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := strings.Join([]string{
+		"body",
+		"first",
+		"second",
+		"ret=42",
+		"before-fail",
+		"cleanup-fail",
+		"cleanup-prop",
+		"caught=Err.Boom",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

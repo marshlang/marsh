@@ -45,6 +45,7 @@ const (
 	MATCH
 	RETURN
 	FAIL
+	DEFER
 	OR
 	USE
 	AS
@@ -132,6 +133,7 @@ var typeNames = map[Type]string{
 	MATCH:        "match",
 	RETURN:       "return",
 	FAIL:         "fail",
+	DEFER:        "defer",
 	OR:           "or",
 	USE:          "use",
 	AS:           "as",
@@ -212,6 +214,7 @@ var keywords = map[string]Type{
 	"match":     MATCH,
 	"return":    RETURN,
 	"fail":      FAIL,
+	"defer":     DEFER,
 	"or":        OR,
 	"use":       USE,
 	"as":        AS,

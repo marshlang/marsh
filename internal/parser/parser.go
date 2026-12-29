@@ -662,6 +662,15 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return p.parseReturnStmt()
 	case token.FAIL:
 		return p.parseFailStmt()
+	case token.DEFER:
+		tok := p.advance()
+		var inner ast.Stmt
+		if p.peek().Type == token.LBRACE {
+			inner = p.parseBlock()
+		} else {
+			inner = p.parseExprOrAssignStmt(true)
+		}
+		return &ast.DeferStmt{Span: tok.Span, Stmt: inner}
 	case token.BREAK:
 		tok := p.advance()
 		p.expect(token.SEMICOLON, "expected ';' after 'break'")

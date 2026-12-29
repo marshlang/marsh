@@ -278,6 +278,15 @@ type FailStmt struct {
 func (*FailStmt) stmtNode()           {}
 func (s *FailStmt) GetSpan() token.Span { return s.Span }
 
+// DeferStmt represents `defer expr;` or `defer { ... }`.
+type DeferStmt struct {
+	Span token.Span
+	Stmt Stmt
+}
+
+func (*DeferStmt) stmtNode()           {}
+func (s *DeferStmt) GetSpan() token.Span { return s.Span }
+
 // BreakStmt represents `break;`.
 type BreakStmt struct {
 	Span token.Span

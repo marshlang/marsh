@@ -52,6 +52,8 @@ func walkStmtCaptures(s ir.Stmt, out map[string]bool) {
 		walkExprCaptures(st.Value, out)
 	case *ir.Fail:
 		walkExprCaptures(st.Value, out)
+	case *ir.Defer:
+		walkStmtCaptures(st.Stmt, out)
 	}
 }
 
