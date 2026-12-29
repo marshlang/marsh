@@ -169,8 +169,13 @@ func (l *Lexer) nextToken() token.Token {
 		return token.Token{Type: token.INTERP_BEGIN, Literal: `$"`, Span: span}
 	}
 
-	// Regular string literal.
+	// Raw/multiline string literal `"""..."""` or regular string literal.
 	if ch == '"' {
+		if l.peek() == '"' && l.peekNext() == '"' {
+			l.advance()
+			l.advance()
+			return l.scanRawString(span)
+		}
 		return l.scanString(span)
 	}
 
@@ -369,6 +374,29 @@ func (l *Lexer) scanInterpSegment() token.Token {
 	}
 
 	return token.Token{Type: token.INTERP_TEXT, Literal: buf.String(), Span: span}
+}
+
+func (l *Lexer) scanRawString(start token.Span) token.Token {
+	// Strip a single leading newline immediately after opening """.
+	if l.peek() == '\r' && l.peekNext() == '\n' {
+		l.advance()
+		l.advance()
+	} else if l.peek() == '\n' {
+		l.advance()
+	}
+
+	var buf strings.Builder
+	for !l.atEnd() {
+		if l.peek() == '"' && l.peekNext() == '"' && l.pos+2 < len(l.src) && l.src[l.pos+2] == '"' {
+			l.advance()
+			l.advance()
+			l.advance()
+			return token.Token{Type: token.STRING, Literal: buf.String(), Span: start}
+		}
+		buf.WriteByte(l.advance())
+	}
+	l.addError(start, "unterminated raw string literal")
+	return token.Token{Type: token.ILLEGAL, Literal: buf.String(), Span: start}
 }
 
 func (l *Lexer) scanString(start token.Span) token.Token {

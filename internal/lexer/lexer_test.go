@@ -123,3 +123,18 @@ func TestLexerCommentsAndNumbers(t *testing.T) {
 		t.Errorf("got %+v", tokens[5])
 	}
 }
+
+func TestLexerRawMultilineString(t *testing.T) {
+	src := "\"\"\"\n{\"name\": \"Marsh\"}\npath=C:\\tmp\"\"\""
+	tokens, errs := New("raw.mr", src).Tokenize()
+	if len(errs) != 0 {
+		t.Fatalf("unexpected lex errors: %v", errs)
+	}
+	if len(tokens) != 2 || tokens[0].Type != token.STRING {
+		t.Fatalf("unexpected tokens: %v", tokens)
+	}
+	want := "{\"name\": \"Marsh\"}\npath=C:\\tmp"
+	if tokens[0].Literal != want {
+		t.Errorf("got %q, want %q", tokens[0].Literal, want)
+	}
+}
