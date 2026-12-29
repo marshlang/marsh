@@ -59,6 +59,7 @@ type Param struct {
 	Span       token.Span
 	HasVis     bool
 	Visibility Visibility
+	IsThis     bool // true for extension method receiver parameter (`this Type name`)
 	Type       *TypeRef
 	Name       string
 	Default    Expr // optional default argument value

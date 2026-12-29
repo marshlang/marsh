@@ -288,3 +288,55 @@ int main() {
 		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
 	}
 }
+
+func TestExtensionMethodsAndChaining(t *testing.T) {
+	dir := t.TempDir()
+	entry := writeTempFile(t, dir, "main.mr", `
+use std.io;
+use std.collections;
+
+int Double(this int x) {
+    return x * 2;
+}
+
+int main() {
+    var chained = Range(1, 7)
+        .Where(x => x % 2 == 0)
+        .Select(x => x * 10)
+        .Reverse();
+    var sum = chained.Reduce(0, (acc, x) => acc + x);
+    var d = 5;
+    println($"chained={chained} sum={sum} dbl={d.Double().Double()}");
+    return 0;
+}
+`)
+	repoStd, err := filepath.Abs(filepath.Join("..", "..", "std"))
+	if err != nil {
+		t.Fatalf("abs std: %v", err)
+	}
+	t.Setenv("MARSH_STD", repoStd)
+
+	file, err := Load(entry)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := vm.New(mod)
+	m.Stdout = &out
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	want := "chained=[60, 40, 20] sum=120 dbl=20\n"
+	if code != 0 || out.String() != want {
+		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
+	}
+}

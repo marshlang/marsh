@@ -251,12 +251,13 @@ type Method struct {
 
 // Func represents a resolved top-level function.
 type Func struct {
-	Name       string
-	Module     string
-	Visibility int
-	Params     []Param
-	ReturnType *Type
-	Body       *Block
+	Name        string
+	Module      string
+	Visibility  int
+	IsExtension bool
+	Params      []Param
+	ReturnType  *Type
+	Body        *Block
 }
 
 // Stmt is implemented by all Typed IR statements.

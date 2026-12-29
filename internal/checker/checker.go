@@ -483,9 +483,10 @@ func (c *Checker) registerFunc(d *ast.FuncDecl) {
 		return ok
 	})
 	fn := &ir.Func{
-		Name:       irName,
-		Module:     mod,
-		Visibility: int(d.Visibility),
+		Name:        irName,
+		Module:      mod,
+		Visibility:  int(d.Visibility),
+		IsExtension: len(d.Params) > 0 && d.Params[0].IsThis,
 	}
 	c.prog.Functions[irName] = fn
 	c.prog.FuncOrder = append(c.prog.FuncOrder, fn)
@@ -1634,6 +1635,15 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 					r.Span, r.Type = ex.Span, ir.Invalid
 					return r
 				}
+			}
+		}
+	}
+
+	// Extension method check before pre-evaluating args (so untyped lambdas get inferred).
+	if mem, ok := ex.Callee.(*ast.MemberExpr); ok {
+		if _, isBase := mem.Object.(*ast.BaseExpr); !isBase {
+			if extCall, handled := c.tryResolveExtensionCall(ex, mem, sc); handled {
+				return extCall
 			}
 		}
 	}

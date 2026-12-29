@@ -550,6 +550,7 @@ func (p *Parser) parseParamList(allowVisibility bool) []ast.Param {
 			if allowVisibility {
 				vis, hasVis = p.parseVisibility()
 			}
+			isThis := p.match(token.THIS)
 			t := p.parseTypeRef()
 			if t == nil {
 				break
@@ -566,6 +567,7 @@ func (p *Parser) parseParamList(allowVisibility bool) []ast.Param {
 				Span:       span,
 				HasVis:     hasVis,
 				Visibility: vis,
+				IsThis:     isThis,
 				Type:       t,
 				Name:       nameTok.Literal,
 				Default:    def,

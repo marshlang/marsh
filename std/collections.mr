@@ -1,4 +1,4 @@
-pub List<T> Where<T>(List<T> items, Func<T, bool> pred) {
+pub List<T> Where<T>(this List<T> items, Func<T, bool> pred) {
     List<T> out = [];
     foreach var item in items {
         if pred(item) {
@@ -8,7 +8,7 @@ pub List<T> Where<T>(List<T> items, Func<T, bool> pred) {
     return out;
 }
 
-pub List<R> Select<T, R>(List<T> items, Func<T, R> mapper) {
+pub List<R> Select<T, R>(this List<T> items, Func<T, R> mapper) {
     List<R> out = [];
     foreach var item in items {
         out.Add(mapper(item));
@@ -16,7 +16,7 @@ pub List<R> Select<T, R>(List<T> items, Func<T, R> mapper) {
     return out;
 }
 
-pub bool Any<T>(List<T> items, Func<T, bool> pred) {
+pub bool Any<T>(this List<T> items, Func<T, bool> pred) {
     foreach var item in items {
         if pred(item) {
             return true;
@@ -25,7 +25,7 @@ pub bool Any<T>(List<T> items, Func<T, bool> pred) {
     return false;
 }
 
-pub bool All<T>(List<T> items, Func<T, bool> pred) {
+pub bool All<T>(this List<T> items, Func<T, bool> pred) {
     foreach var item in items {
         if !pred(item) {
             return false;
@@ -34,7 +34,7 @@ pub bool All<T>(List<T> items, Func<T, bool> pred) {
     return true;
 }
 
-pub R Reduce<T, R>(List<T> items, R initial, Func<R, T, R> reducer) {
+pub R Reduce<T, R>(this List<T> items, R initial, Func<R, T, R> reducer) {
     var acc = initial;
     foreach var item in items {
         acc = reducer(acc, item);
@@ -50,7 +50,7 @@ pub List<int> Range(int start, int end) {
     return out;
 }
 
-pub List<T> Reverse<T>(List<T> items) {
+pub List<T> Reverse<T>(this List<T> items) {
     List<T> out = [];
     for var i = items.Len() - 1; i >= 0; i-- {
         out.Add(items[i]);
