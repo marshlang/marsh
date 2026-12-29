@@ -990,6 +990,13 @@ func (c *Checker) checkStmt(s ast.Stmt, sc *scope) ir.Stmt {
 			c.addError(st.Cond.GetSpan(), "if condition must be bool, got '%s'", cond.ExprType())
 		}
 		thenScope, elseScope := c.narrowNullScopes(st.Cond, sc)
+		if isEx, ok := cond.(*ir.IsCheck); ok && isEx.BindName != "" {
+			if targetT := c.resolveType(st.Cond.(*ast.IsExpr).Type); targetT.Kind != ir.TypeInvalid {
+				patScope := newScope(thenScope)
+				patScope.define(isEx.BindName, targetT)
+				thenScope = patScope
+			}
+		}
 		thenBlk := c.checkBlock(st.Then, thenScope)
 		var elseSt ir.Stmt
 		if st.Else != nil {
@@ -1258,7 +1265,7 @@ func (c *Checker) checkExpr(e ast.Expr, sc *scope) ir.Expr {
 	case *ast.IsExpr:
 		inner := c.checkExpr(ex.Expr, sc)
 		targetT := c.resolveType(ex.Type)
-		out := &ir.IsCheck{Expr: inner, TypeName: targetT.Name}
+		out := &ir.IsCheck{Expr: inner, TypeName: targetT.Name, BindName: ex.BindName}
 		out.Span, out.Type = ex.Span, ir.Bool
 		return out
 	case *ast.MemberExpr:

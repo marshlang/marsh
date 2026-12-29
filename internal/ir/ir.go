@@ -490,6 +490,7 @@ type IsCheck struct {
 	baseExpr
 	Expr     Expr
 	TypeName string
+	BindName string
 }
 
 type Call struct {

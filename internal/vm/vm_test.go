@@ -1159,3 +1159,38 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunIsPatternBinding(t *testing.T) {
+	src := `
+class Animal(pub string Name) {}
+class Dog(string n, pub string Breed) : Animal(n) {
+    pub string Bark() {
+        return $"{Name} ({Breed}): Woof!";
+    }
+}
+class Cat(string n) : Animal(n) {}
+
+int main() {
+    Animal a = new Dog("Rex", "Husky");
+    Animal b = new Cat("Mittens");
+
+    if a is Dog d {
+        println(d.Bark());
+    }
+    if b is Dog d2 {
+        println(d2.Bark());
+    } else {
+        println("not-a-dog");
+    }
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "Rex (Husky): Woof!\nnot-a-dog\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}

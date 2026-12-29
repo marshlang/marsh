@@ -992,7 +992,11 @@ func (p *Parser) parseComparison() ast.Expr {
 		if p.match(token.IS) {
 			tok := p.peekAt(-1)
 			t := p.parseTypeRef()
-			left = &ast.IsExpr{Span: tok.Span, Expr: left, Type: t}
+			bindName := ""
+			if p.peek().Type == token.IDENT {
+				bindName = p.advance().Literal
+			}
+			left = &ast.IsExpr{Span: tok.Span, Expr: left, Type: t, BindName: bindName}
 			continue
 		}
 		break

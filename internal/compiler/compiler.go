@@ -786,6 +786,11 @@ func (c *Compiler) compileExpr(e ir.Expr) {
 		c.compileLambda(ex)
 	case *ir.IsCheck:
 		c.compileExpr(ex.Expr)
+		if ex.BindName != "" {
+			slot := c.addLocal(ex.BindName)
+			c.fn.Emit(bytecode.OpDup, 0, 0, line)
+			c.fn.Emit(bytecode.OpStoreLocal, slot, 0, line)
+		}
 		nameIdx := c.fn.AddConst(bytecode.StringValue(ex.TypeName))
 		c.fn.Emit(bytecode.OpIsType, nameIdx, 0, line)
 	}
