@@ -190,10 +190,19 @@ pub fn path_to_uri(path: &str) -> String {
     if path.starts_with("file://") {
         return path.to_string();
     }
-    let abs = fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| path.to_string());
-    format!("file://{}", abs)
+    let p = Path::new(path);
+    if let Ok(abs) = fs::canonicalize(p) {
+        return format!("file://{}", abs.to_string_lossy());
+    }
+    if p.is_relative() {
+        if let Some(std_dir) = find_std_dir() {
+            let cand = std_dir.join(p);
+            if let Ok(abs) = fs::canonicalize(&cand) {
+                return format!("file://{}", abs.to_string_lossy());
+            }
+        }
+    }
+    format!("file://{}", path)
 }
 
 fn fmt_type(ty: &TypeRef) -> String {
