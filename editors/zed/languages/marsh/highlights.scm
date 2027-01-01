@@ -49,6 +49,7 @@
   "continue"
   "else"
   "enum"
+  "extern"
   "for"
   "foreach"
   "if"
@@ -71,7 +72,7 @@
   (#any-of? @keyword "pub" "priv" "prot" "use" "fail" "defer" "spawn" "or" "match"))
 
 ((identifier) @type.builtin
-  (#any-of? @type.builtin "int" "float" "bool" "char" "string" "void" "any" "List" "Map" "Func" "Task" "Chan" "IoError" "ParseError"))
+  (#any-of? @type.builtin "int" "float" "bool" "char" "string" "void" "any" "List" "Map" "Func" "Task" "Chan"))
 
 ; Operators
 [
