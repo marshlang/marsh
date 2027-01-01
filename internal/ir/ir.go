@@ -280,6 +280,8 @@ type Method struct {
 	IsAbstract bool
 	IsVirtual  bool
 	IsOverride bool
+	IsExtern   bool
+	NativeName string
 	Params     []Param
 	ReturnType *Type
 	Body       *Block

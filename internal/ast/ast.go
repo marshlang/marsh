@@ -117,11 +117,13 @@ type MethodDecl struct {
 	IsAbstract bool
 	IsVirtual  bool
 	IsOverride bool
+	IsExtern   bool
+	NativeName string // optional binding name from @native("...")
 	ReturnType *TypeRef
 	Name       string
 	TypeParams []string
 	Params     []Param
-	Body       *BlockStmt // nil for abstract methods
+	Body       *BlockStmt // nil for abstract or extern methods
 }
 
 // PropertyDecl represents an auto-property (`pub int Count { get; priv set; } = 0;`)

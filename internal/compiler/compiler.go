@@ -76,7 +76,7 @@ func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 		c.mod.Classes = append(c.mod.Classes, ci)
 
 		for _, m := range cls.MethodList {
-			if m.IsAbstract {
+			if m.IsAbstract || m.IsExtern {
 				continue
 			}
 			fullName := cls.Name + "." + m.Name
@@ -113,7 +113,7 @@ func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 	for _, cls := range prog.ClassOrder {
 		ci := c.mod.Classes[c.mod.ClassIndex[cls.Name]]
 		for _, m := range cls.MethodList {
-			if m.IsAbstract || m.Body == nil {
+			if m.IsAbstract || m.IsExtern || m.Body == nil {
 				continue
 			}
 			fi := c.mod.Functions[ci.Methods[m.Name]]

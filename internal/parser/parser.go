@@ -201,6 +201,10 @@ func (p *Parser) parseDecl() ast.Decl {
 		return p.parseClassDecl(startSpan, vis, false)
 	case token.RECORD:
 		return p.parseRecordDecl(startSpan, vis)
+	case token.USE:
+		p.addError(p.peek().Span, "'use' imports must appear at the top of the file")
+		p.synchronize()
+		return nil
 	default:
 		return p.parseFuncDecl(startSpan, vis)
 	}
@@ -391,11 +395,33 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 
 	for !p.atEnd() && p.peek().Type != token.RBRACE {
 		mSpan := p.peek().Span
+		nativeName := ""
+		if p.match(token.AT) {
+			attrTok, ok := p.expect(token.IDENT, "expected attribute name after '@'")
+			if !ok {
+				p.synchronize()
+				continue
+			}
+			if attrTok.Literal != "native" {
+				p.addError(attrTok.Span, "unknown member attribute '@%s'", attrTok.Literal)
+			}
+			if p.match(token.LPAREN) {
+				strTok, ok := p.expect(token.STRING, "expected string literal inside @native(...)")
+				if ok {
+					nativeName = strTok.Literal
+				}
+				p.expect(token.RPAREN, "expected ')' after @native argument")
+			}
+		}
 		mVis, _ := p.parseVisibility()
 		mStatic := p.match(token.STATIC)
+		mExtern := p.match(token.EXTERN)
 		mAbstract := p.match(token.ABSTRACT)
 		mVirtual := p.match(token.VIRTUAL)
 		mOverride := p.match(token.OVERRIDE)
+		if !mExtern && p.match(token.EXTERN) {
+			mExtern = true
+		}
 
 		memberType := p.parseTypeRef()
 		if memberType == nil {
@@ -415,6 +441,11 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 			var body *ast.BlockStmt
 			if mAbstract {
 				p.expect(token.SEMICOLON, "expected ';' after abstract method declaration")
+			} else if mExtern {
+				if nativeName == "" {
+					nativeName = memberName.Literal
+				}
+				p.expect(token.SEMICOLON, "expected ';' after extern method declaration")
 			} else {
 				body = p.parseFuncBody(memberType)
 			}
@@ -425,6 +456,8 @@ func (p *Parser) parseClassDecl(start token.Span, vis ast.Visibility, isAbstract
 				IsAbstract: mAbstract,
 				IsVirtual:  mVirtual,
 				IsOverride: mOverride,
+				IsExtern:   mExtern,
+				NativeName: nativeName,
 				ReturnType: memberType,
 				Name:       memberName.Literal,
 				TypeParams: mTypeParams,
