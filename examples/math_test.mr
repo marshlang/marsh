@@ -2,18 +2,26 @@ use System.Testing;
 use System.Math;
 use System.Collections;
 
+@test("math helpers compute expected values")
 void TestMathHelpers() {
-    AssertEq(Math.Abs(-7), 7);
-    AssertEq(Math.Clamp(15, 0, 10), 10);
-    AssertEq(Math.Pow(2, 5), 32);
-    AssertEq(Math.Factorial(5), 120);
+    Assert.Eq(Math.Abs(-7), 7);
+    Assert.Eq(Math.Clamp(15, 0, 10), 10);
+    Assert.Eq(Math.Pow(2, 5), 32);
+    Assert.Eq(Math.Factorial(5), 120);
 }
 
+@test
 void TestCollections() {
     var nums = Range(1, 6);
     var evens = Where(nums, x => x % 2 == 0);
-    AssertEq(evens.Len(), 2);
-    AssertEq(Reduce(evens, 0, (acc, x) => acc + x), 6);
-    AssertTrue(Any(nums, x => x == 3));
-    AssertTrue(All(evens, x => x > 0));
+    Assert.Eq(evens.Len(), 2);
+    Assert.Eq(Reduce(evens, 0, (acc, x) => acc + x), 6);
+    Assert.True(Any(nums, x => x == 3));
+    Assert.True(All(evens, x => x > 0));
+}
+
+@skip("example skipped test")
+@test
+void TestPendingFeature() {
+    Assert.True(false);
 }

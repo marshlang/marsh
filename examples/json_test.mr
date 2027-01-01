@@ -1,44 +1,41 @@
 use System.Testing;
 use System.Text.Json;
 
-void TestParseObjectAndNavigate() {
-    var doc = ParseJson("{\"name\":\"Marsh\",\"stars\":42,\"ratio\":3.5,\"ok\":true,\"none\":null,\"tags\":[\"fast\",\"oop\"]}") or err {
-        Fail($"unexpected JSON error: {err}");
-        return;
-    };
+@test
+void!JsonError TestParseObjectAndNavigate() {
+    var doc = ParseJson("{\"name\":\"Marsh\",\"stars\":42,\"ratio\":3.5,\"ok\":true,\"none\":null,\"tags\":[\"fast\",\"oop\"]}")?;
 
-    AssertEq(doc.Get("name")?.AsString() ?? "", "Marsh");
-    AssertEq(doc.Get("stars")?.AsInt() ?? 0, 42);
-    AssertEq(doc.Get("ratio")?.AsNumber() ?? 0.0, 3.5);
-    AssertTrue(doc.Get("ok")?.AsBool() ?? false);
-    AssertEq(doc.Get("tags")?.At(0)?.AsString() ?? "", "fast");
-    AssertEq(doc.Get("tags")?.At(1)?.AsString() ?? "", "oop");
+    Assert.Eq(doc.Get("name")?.AsString() ?? "", "Marsh");
+    Assert.Eq(doc.Get("stars")?.AsInt() ?? 0, 42);
+    Assert.Eq(doc.Get("ratio")?.AsNumber() ?? 0.0, 3.5);
+    Assert.True(doc.Get("ok")?.AsBool() ?? false);
+    Assert.Eq(doc.Get("tags")?.At(0)?.AsString() ?? "", "fast");
+    Assert.Eq(doc.Get("tags")?.At(1)?.AsString() ?? "", "oop");
 }
 
-void TestStringifyRoundTrip() {
+@test("round-trips JSON array cleanly")
+void!JsonError TestStringifyRoundTrip() {
     var arr = JsonArray([JsonInt(1), JsonString("hi\n"), JsonBool(false), JsonNull()]);
     var text = StringifyJson(arr);
-    AssertEq(text, "[1,\"hi\\n\",false,null]");
+    Assert.Eq(text, "[1,\"hi\\n\",false,null]");
 
-    var reparsed = ParseJson(text) or err {
-        Fail($"reparse failed: {err}");
-        return;
-    };
-    AssertEq(reparsed.At(0)?.AsInt() ?? 0, 1);
-    AssertEq(reparsed.At(1)?.AsString() ?? "", "hi\n");
-    AssertFalse(reparsed.At(2)?.AsBool() ?? true);
+    var reparsed = ParseJson(text)?;
+    Assert.Eq(reparsed.At(0)?.AsInt() ?? 0, 1);
+    Assert.Eq(reparsed.At(1)?.AsString() ?? "", "hi\n");
+    Assert.False(reparsed.At(2)?.AsBool() ?? true);
 }
 
+@test
 void TestParseErrors() {
     var gotErr = false;
     ParseJson("{bad}") or err {
         gotErr = true;
     };
-    AssertTrue(gotErr, "expected parse error for {bad}");
+    Assert.True(gotErr, "expected parse error for {bad}");
 
     var trailingErr = false;
     ParseJson("123 456") or err {
         trailingErr = true;
     };
-    AssertTrue(trailingErr, "expected trailing token error");
+    Assert.True(trailingErr, "expected trailing token error");
 }
