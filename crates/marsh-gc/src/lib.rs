@@ -101,10 +101,15 @@ pub struct Heap {
     slots: Vec<Option<Slot>>,
     free_list: Vec<u32>,
     remembered_set: Vec<GcRef>,
+    nursery: Vec<GcRef>,
+    nursery_bytes: usize,
+    nursery_limit: usize,
     live_count: usize,
     bytes_allocated: usize,
     next_gc_bytes: usize,
     total_collections: usize,
+    minor_collections: usize,
+    major_collections: usize,
     pub promotion_age: u8,
 }
 
@@ -121,10 +126,15 @@ impl Heap {
             slots: Vec::new(),
             free_list: Vec::new(),
             remembered_set: Vec::new(),
+            nursery: Vec::new(),
+            nursery_bytes: 0,
+            nursery_limit: 256 * 1024, // 256 KiB nursery threshold
             live_count: 0,
             bytes_allocated: 0,
-            next_gc_bytes: 1024 * 1024, // 1 MiB initial threshold
+            next_gc_bytes: 1024 * 1024, // 1 MiB initial major threshold
             total_collections: 0,
+            minor_collections: 0,
+            major_collections: 0,
             promotion_age: 2,
         }
     }
@@ -165,13 +175,37 @@ impl Heap {
             self.slots.push(Some(slot));
             i
         };
+        let obj_bytes = size.max(16);
         self.live_count += 1;
-        self.bytes_allocated += size.max(16);
-        GcRef(idx)
+        self.bytes_allocated += obj_bytes;
+        self.nursery_bytes += obj_bytes;
+        let gc_ref = GcRef(idx);
+        self.nursery.push(gc_ref);
+        gc_ref
     }
 
     pub fn should_collect(&self) -> bool {
         self.bytes_allocated >= self.next_gc_bytes
+    }
+
+    pub fn should_collect_minor(&self) -> bool {
+        self.nursery_bytes >= self.nursery_limit
+    }
+
+    pub fn minor_collections(&self) -> usize {
+        self.minor_collections
+    }
+
+    pub fn major_collections(&self) -> usize {
+        self.major_collections
+    }
+
+    pub fn nursery_len(&self) -> usize {
+        self.nursery.len()
+    }
+
+    pub fn set_nursery_limit(&mut self, bytes: usize) {
+        self.nursery_limit = bytes;
     }
 
     pub fn get<T: 'static>(&self, r: GcRef) -> Option<&T> {
@@ -226,6 +260,162 @@ impl Heap {
                 owner_slot.header.remembered = true;
                 self.remembered_set.push(owner);
             }
+        }
+    }
+
+    /// Runs a generational Minor GC touching only Gen 0 (Nursery) objects and
+    /// Old -> Young edges from the remembered set.
+    ///
+    /// Survivors age by 1 and are promoted to Gen 1 when `age >= promotion_age`.
+    /// Remembered Old objects that still reference a non-promoted Gen 0 child are
+    /// retained in `remembered_set` for the next minor cycle.
+    pub fn collect_minor(&mut self, roots: &[GcRef]) -> GcStats {
+        let mut worklist = Vec::new();
+        let mut discovered = Vec::new();
+
+        // 1. Seed from young roots.
+        for &root in roots {
+            if let Some(Some(slot)) = self.slots.get_mut(root.index()) {
+                if slot.header.generation == 0 && slot.header.color == Color::White {
+                    slot.header.color = Color::Gray;
+                    worklist.push(root);
+                }
+            }
+        }
+
+        // 2. Seed from young children of remembered Old objects.
+        let prev_remembered = std::mem::take(&mut self.remembered_set);
+        let mut old_young_edges: Vec<(GcRef, Vec<GcRef>)> = Vec::new();
+        for old_ref in prev_remembered {
+            discovered.clear();
+            let valid = match self.slots.get(old_ref.index()).and_then(|s| s.as_ref()) {
+                Some(slot) if slot.header.generation == 1 => {
+                    let mut tracer = Tracer {
+                        worklist: &mut discovered,
+                    };
+                    slot.payload.trace(&mut tracer);
+                    true
+                }
+                _ => false,
+            };
+            if !valid {
+                continue;
+            }
+            let mut young_children = Vec::new();
+            for child in discovered.drain(..) {
+                if let Some(Some(cslot)) = self.slots.get_mut(child.index()) {
+                    if cslot.header.generation == 0 {
+                        young_children.push(child);
+                        if cslot.header.color == Color::White {
+                            cslot.header.color = Color::Gray;
+                            worklist.push(child);
+                        }
+                    }
+                }
+            }
+            if !young_children.is_empty() {
+                old_young_edges.push((old_ref, young_children));
+            } else if let Some(Some(oslot)) = self.slots.get_mut(old_ref.index()) {
+                oslot.header.remembered = false;
+            }
+        }
+
+        // 3. Drain Gray worklist (only Gen 0 objects).
+        let mut marked = 0usize;
+        while let Some(cur) = worklist.pop() {
+            discovered.clear();
+            let skip = match self.slots.get(cur.index()).and_then(|s| s.as_ref()) {
+                Some(slot) => {
+                    if slot.header.generation != 0 || slot.header.color == Color::Black {
+                        true
+                    } else {
+                        let mut tracer = Tracer {
+                            worklist: &mut discovered,
+                        };
+                        slot.payload.trace(&mut tracer);
+                        false
+                    }
+                }
+                None => true,
+            };
+            if skip {
+                continue;
+            }
+            if let Some(Some(slot)) = self.slots.get_mut(cur.index()) {
+                slot.header.color = Color::Black;
+                marked += 1;
+            }
+            for child in discovered.drain(..) {
+                if let Some(Some(cslot)) = self.slots.get_mut(child.index()) {
+                    if cslot.header.generation == 0 && cslot.header.color == Color::White {
+                        cslot.header.color = Color::Gray;
+                        worklist.push(child);
+                    }
+                }
+            }
+        }
+
+        // 4. Sweep only the nursery list.
+        let prev_nursery = std::mem::take(&mut self.nursery);
+        let mut next_nursery = Vec::new();
+        let mut next_nursery_bytes = 0usize;
+        let mut swept = 0usize;
+        let mut freed_bytes = 0usize;
+        for r in prev_nursery {
+            let idx = r.index();
+            if let Some(slot) = self.slots.get_mut(idx).and_then(|e| e.as_mut()) {
+                if slot.header.generation != 0 {
+                    continue;
+                }
+                if slot.header.color == Color::White {
+                    let sz = (slot.header.size as usize).max(16);
+                    freed_bytes += sz;
+                    self.slots[idx] = None;
+                    self.free_list.push(idx as u32);
+                    swept += 1;
+                } else {
+                    slot.header.color = Color::White;
+                    slot.header.age = slot.header.age.saturating_add(1);
+                    if slot.header.age >= self.promotion_age {
+                        slot.header.generation = 1;
+                    } else {
+                        next_nursery.push(r);
+                        next_nursery_bytes += (slot.header.size as usize).max(16);
+                    }
+                }
+            }
+        }
+
+        // 5. Retain remembered Old objects that still point to unpromoted Gen 0 objects.
+        for (old_ref, young_children) in old_young_edges {
+            let still_has_young = young_children.iter().any(|c| {
+                self.slots
+                    .get(c.index())
+                    .and_then(|s| s.as_ref())
+                    .map(|s| s.header.generation == 0)
+                    .unwrap_or(false)
+            });
+            if still_has_young {
+                if let Some(Some(oslot)) = self.slots.get_mut(old_ref.index()) {
+                    oslot.header.remembered = true;
+                    self.remembered_set.push(old_ref);
+                }
+            } else if let Some(Some(oslot)) = self.slots.get_mut(old_ref.index()) {
+                oslot.header.remembered = false;
+            }
+        }
+
+        self.nursery = next_nursery;
+        self.nursery_bytes = next_nursery_bytes;
+        self.live_count -= swept;
+        self.bytes_allocated = self.bytes_allocated.saturating_sub(freed_bytes);
+        self.total_collections += 1;
+        self.minor_collections += 1;
+
+        GcStats {
+            marked,
+            swept,
+            live_after: self.live_count,
         }
     }
 
@@ -303,10 +493,13 @@ impl Heap {
         }
 
         self.remembered_set.clear();
+        self.nursery.clear();
+        self.nursery_bytes = 0;
         self.live_count -= swept;
         self.bytes_allocated = live_bytes;
         self.next_gc_bytes = (live_bytes * 2).max(1024 * 1024);
         self.total_collections += 1;
+        self.major_collections += 1;
 
         GcStats {
             marked,
@@ -417,5 +610,37 @@ mod tests {
         let b = heap.alloc(tid, Node { value: 2, next: None });
         assert_eq!(a, b);
         assert_eq!(heap.get::<Node>(b).unwrap().value, 2);
+    }
+
+    #[test]
+    fn minor_gc_keeps_old_to_young_and_retains_remembered_set() {
+        let mut heap = Heap::new();
+        let tid = node_type(&mut heap);
+
+        // Promote `old` to Gen 1.
+        let old = heap.alloc(tid, Node { value: 100, next: None });
+        heap.collect_minor(&[old]);
+        heap.collect_minor(&[old]);
+        assert_eq!(heap.header(old).unwrap().generation, 1);
+
+        // Allocate a young object referenced only by `old` + a dead young object.
+        let young = heap.alloc(tid, Node { value: 200, next: None });
+        let _dead = heap.alloc(tid, Node { value: 999, next: None });
+        heap.get_mut::<Node>(old).unwrap().next = Some(young);
+        heap.write_barrier(old, young);
+
+        // First minor GC: `young` survives (age 1, still Gen 0), `_dead` swept, `old` stays remembered.
+        let s1 = heap.collect_minor(&[old]);
+        assert_eq!(s1.swept, 1);
+        assert!(heap.is_live(young));
+        assert_eq!(heap.header(young).unwrap().generation, 0);
+        assert_eq!(heap.remembered_len(), 1);
+
+        // Second minor GC: `young` promoted to Gen 1, `old` cleared from remembered set.
+        let s2 = heap.collect_minor(&[old]);
+        assert_eq!(s2.swept, 0);
+        assert_eq!(heap.header(young).unwrap().generation, 1);
+        assert_eq!(heap.remembered_len(), 0);
+        assert_eq!(heap.minor_collections(), 4);
     }
 }

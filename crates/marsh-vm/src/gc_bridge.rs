@@ -341,7 +341,67 @@ impl VmGc {
         self.heap.collect(&roots)
     }
 
+    pub fn collect_minor_from_roots<'a>(
+        &mut self,
+        stack: &[Value],
+        locals_iter: impl Iterator<Item = &'a Value>,
+        statics: impl Iterator<Item = &'a Value>,
+    ) -> GcStats {
+        let mut roots = Vec::new();
+        let ids = self.ids.borrow();
+        let mut push_val = |v: &Value| match v {
+            Value::Object(_) | Value::List(_) | Value::Map(_) | Value::Cell(_) => {
+                if let Some(k) = value_ptr(v) {
+                    if let Some(&r) = ids.get(&k) {
+                        roots.push(r);
+                    }
+                }
+            }
+            Value::Tuple(items) => {
+                for it in items {
+                    if let Some(k) = value_ptr(it) {
+                        if let Some(&r) = ids.get(&k) {
+                            roots.push(r);
+                        }
+                    }
+                }
+            }
+            Value::Closure { captures, .. } => {
+                for c in captures {
+                    if let Some(k) = value_ptr(c) {
+                        if let Some(&r) = ids.get(&k) {
+                            roots.push(r);
+                        }
+                    }
+                }
+            }
+            Value::Error(inner) => {
+                if let Some(k) = value_ptr(inner) {
+                    if let Some(&r) = ids.get(&k) {
+                        roots.push(r);
+                    }
+                }
+            }
+            _ => {}
+        };
+        for v in stack {
+            push_val(v);
+        }
+        for v in locals_iter {
+            push_val(v);
+        }
+        for v in statics {
+            push_val(v);
+        }
+        drop(ids);
+        self.heap.collect_minor(&roots)
+    }
+
     pub fn should_collect(&self) -> bool {
         self.heap.should_collect()
+    }
+
+    pub fn should_collect_minor(&self) -> bool {
+        self.heap.should_collect_minor()
     }
 }

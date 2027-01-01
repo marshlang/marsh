@@ -43,10 +43,18 @@ impl Vm {
             .collect_from_roots(&self.stack, locals_iter, self.statics.values())
     }
 
+    pub fn collect_minor_gc(&mut self) -> marsh_gc::GcStats {
+        let locals_iter = self.frames.iter().flat_map(|f| f.locals.iter());
+        self.gc
+            .collect_minor_from_roots(&self.stack, locals_iter, self.statics.values())
+    }
+
     #[inline]
     fn maybe_collect(&mut self) {
         if self.gc.should_collect() {
             let _ = self.collect_gc();
+        } else if self.gc.should_collect_minor() {
+            let _ = self.collect_minor_gc();
         }
     }
 
