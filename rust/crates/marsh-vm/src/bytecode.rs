@@ -1,0 +1,209 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpCode {
+    Const,
+    Null,
+    True,
+    False,
+    Pop,
+    Dup,
+    LoadLocal,
+    StoreLocal,
+    NewObj,
+    GetField,
+    SetField,
+    GetStatic,
+    SetStatic,
+    NewList,
+    NewMap,
+    GetIndex,
+    SetIndex,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Neg,
+    Not,
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    IsErr,
+    UnwrapErr,
+    MakeErr,
+    Jump,
+    JumpIfFalse,
+    JumpIfTrue,
+    Call,
+    CallMethod,
+    CallNative,
+    Return,
+    Propagate,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Instruction {
+    pub op: OpCode,
+    pub a: usize,
+    pub b: usize,
+}
+
+impl Instruction {
+    pub fn new(op: OpCode, a: usize, b: usize) -> Self {
+        Self { op, a, b }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ObjectVal {
+    pub class_name: String,
+    pub fields: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Char(char),
+    Str(String),
+    Enum {
+        enum_name: String,
+        variant: String,
+        ordinal: usize,
+    },
+    Error(Box<Value>),
+    Object(Rc<RefCell<ObjectVal>>),
+    List(Rc<RefCell<Vec<Value>>>),
+    Map(Rc<RefCell<HashMap<String, Value>>>),
+}
+
+impl Value {
+    pub fn map_key(&self) -> String {
+        match self {
+            Value::Str(s) => format!("s:{}", s),
+            Value::Int(i) => format!("i:{}", i),
+            Value::Bool(b) => format!("b:{}", b),
+            Value::Char(c) => format!("c:{}", c),
+            other => format!("o:{}", other),
+        }
+    }
+
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Value::Bool(b) => *b,
+            Value::Null => false,
+            Value::Int(i) => *i != 0,
+            _ => true,
+        }
+    }
+
+    pub fn equals(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
+            (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
+            (Value::Char(a), Value::Char(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (
+                Value::Enum { enum_name: ea, ordinal: oa, .. },
+                Value::Enum { enum_name: eb, ordinal: ob, .. },
+            ) => ea == eb && oa == ob,
+            (Value::Error(a), Value::Error(b)) => a.equals(b),
+            (Value::Error(a), b) => a.equals(b),
+            (a, Value::Error(b)) => a.equals(b),
+            (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Null => write!(f, "null"),
+            Value::Bool(b) => write!(f, "{}", b),
+            Value::Int(i) => write!(f, "{}", i),
+            Value::Float(fl) => write!(f, "{}", fl),
+            Value::Char(c) => write!(f, "{}", c),
+            Value::Str(s) => write!(f, "{}", s),
+            Value::Enum { enum_name, variant, .. } => write!(f, "{}.{}", enum_name, variant),
+            Value::Error(inner) => write!(f, "{}", inner),
+            Value::Object(o) => write!(f, "<{}>", o.borrow().class_name),
+            Value::List(items) => {
+                let parts: Vec<String> = items.borrow().iter().map(|v| v.to_string()).collect();
+                write!(f, "[{}]", parts.join(", "))
+            }
+            Value::Map(m) => write!(f, "<Map len={}>", m.borrow().len()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FuncInfo {
+    pub name: String,
+    pub arity: usize,
+    pub local_count: usize,
+    pub is_test: bool,
+    pub test_name: Option<String>,
+    pub is_skip: bool,
+    pub skip_reason: Option<String>,
+    pub code: Vec<Instruction>,
+    pub constants: Vec<Value>,
+}
+
+impl FuncInfo {
+    pub fn add_const(&mut self, v: Value) -> usize {
+        let idx = self.constants.len();
+        self.constants.push(v);
+        idx
+    }
+
+    pub fn emit(&mut self, op: OpCode, a: usize, b: usize) -> usize {
+        let idx = self.code.len();
+        self.code.push(Instruction::new(op, a, b));
+        idx
+    }
+
+    pub fn patch(&mut self, idx: usize, target: usize) {
+        self.code[idx].a = target;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum FieldDefault {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    EmptyList,
+    EmptyMap,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassInfo {
+    pub name: String,
+    pub field_names: Vec<String>,
+    pub field_defaults: Vec<(String, FieldDefault)>,
+    pub methods: HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub functions: Vec<FuncInfo>,
+    pub func_index: HashMap<String, usize>,
+    pub classes: HashMap<String, ClassInfo>,
+    pub main_index: Option<usize>,
+}

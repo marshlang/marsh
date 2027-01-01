@@ -1,0 +1,8 @@
+[package]
+name = "marsh-vm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+marsh-core = { path = "../marsh-core" }
+marsh-frontend = { path = "../marsh-frontend" }

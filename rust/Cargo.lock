@@ -12,3 +12,11 @@ dependencies = [
 [[package]]
 name = "marsh-frontend"
 version = "0.1.0-dev"
+
+[[package]]
+name = "marsh-vm"
+version = "0.1.0-dev"
+dependencies = [
+ "marsh-core",
+ "marsh-frontend",
+]

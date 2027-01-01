@@ -1,0 +1,592 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::bytecode::{FieldDefault, Module, ObjectVal, OpCode, Value};
+
+struct Frame {
+    fn_idx: usize,
+    pc: usize,
+    locals: Vec<Value>,
+}
+
+pub struct Vm {
+    mod_: Module,
+    stack: Vec<Value>,
+    frames: Vec<Frame>,
+    statics: HashMap<String, Value>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Vm {
+    pub fn new(mod_: Module) -> Self {
+        Self {
+            mod_,
+            stack: Vec::new(),
+            frames: Vec::new(),
+            statics: HashMap::new(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }
+    }
+
+    pub fn run(&mut self) -> Result<i64, String> {
+        let main_idx = self
+            .mod_
+            .main_index
+            .ok_or_else(|| "runtime error: missing 'main' function".to_string())?;
+        self.run_func(main_idx)
+    }
+
+    pub fn run_func(&mut self, fn_idx: usize) -> Result<i64, String> {
+        let local_count = self.mod_.functions[fn_idx].local_count;
+        self.frames.push(Frame {
+            fn_idx,
+            pc: 0,
+            locals: vec![Value::Null; local_count],
+        });
+        let ret = self.run_loop()?;
+        match ret {
+            Value::Int(i) => Ok(i),
+            Value::Error(e) => Err(format!("returned error: {}", e)),
+            _ => Ok(0),
+        }
+    }
+
+    fn pop(&mut self) -> Result<Value, String> {
+        self.stack
+            .pop()
+            .ok_or_else(|| "runtime error: stack underflow".to_string())
+    }
+
+    fn run_loop(&mut self) -> Result<Value, String> {
+        loop {
+            let (fn_idx, pc) = {
+                let f = self.frames.last().unwrap();
+                (f.fn_idx, f.pc)
+            };
+            let inst = self.mod_.functions[fn_idx].code[pc];
+            self.frames.last_mut().unwrap().pc += 1;
+
+            match inst.op {
+                OpCode::Const => {
+                    let v = self.mod_.functions[fn_idx].constants[inst.a].clone();
+                    self.stack.push(v);
+                }
+                OpCode::Null => self.stack.push(Value::Null),
+                OpCode::True => self.stack.push(Value::Bool(true)),
+                OpCode::False => self.stack.push(Value::Bool(false)),
+                OpCode::Pop => {
+                    let _ = self.stack.pop();
+                }
+                OpCode::Dup => {
+                    let v = self.stack.last().cloned().unwrap_or(Value::Null);
+                    self.stack.push(v);
+                }
+                OpCode::LoadLocal => {
+                    let v = self.frames.last().unwrap().locals[inst.a].clone();
+                    self.stack.push(v);
+                }
+                OpCode::StoreLocal => {
+                    let v = self.pop()?;
+                    self.frames.last_mut().unwrap().locals[inst.a] = v;
+                }
+                OpCode::NewObj => {
+                    let cls_name = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid class name constant".to_string()),
+                    };
+                    let argc = inst.b;
+                    let mut args = vec![Value::Null; argc];
+                    for i in (0..argc).rev() {
+                        args[i] = self.pop()?;
+                    }
+                    let mut fields = HashMap::new();
+                    if let Some(ci) = self.mod_.classes.get(&cls_name) {
+                        for (fname, def) in &ci.field_defaults {
+                            let val = match def {
+                                FieldDefault::Null => Value::Null,
+                                FieldDefault::Bool(b) => Value::Bool(*b),
+                                FieldDefault::Int(i) => Value::Int(*i),
+                                FieldDefault::Float(f) => Value::Float(*f),
+                                FieldDefault::Str(s) => Value::Str(s.clone()),
+                                FieldDefault::EmptyList => Value::List(Rc::new(RefCell::new(Vec::new()))),
+                                FieldDefault::EmptyMap => Value::Map(Rc::new(RefCell::new(HashMap::new()))),
+                            };
+                            fields.insert(fname.clone(), val);
+                        }
+                        for (i, fname) in ci.field_names.iter().enumerate() {
+                            if let Some(arg) = args.get(i) {
+                                fields.insert(fname.clone(), arg.clone());
+                            }
+                        }
+                    }
+                    // Initialize empty list/map defaults commonly used in classes.
+                    let obj = Rc::new(RefCell::new(ObjectVal {
+                        class_name: cls_name,
+                        fields,
+                    }));
+                    self.stack.push(Value::Object(obj));
+                }
+                OpCode::GetField => {
+                    let name = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid field name constant".to_string()),
+                    };
+                    let obj = self.pop()?;
+                    match obj {
+                        Value::Object(o) => {
+                            let v = o.borrow().fields.get(&name).cloned().unwrap_or(Value::Null);
+                            self.stack.push(v);
+                        }
+                        _ => self.stack.push(Value::Null),
+                    }
+                }
+                OpCode::SetField => {
+                    let name = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid field name constant".to_string()),
+                    };
+                    let val = self.pop()?;
+                    let obj = self.pop()?;
+                    if let Value::Object(o) = obj {
+                        o.borrow_mut().fields.insert(name, val);
+                    }
+                }
+                OpCode::GetStatic => {
+                    let key = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid static field key".to_string()),
+                    };
+                    let v = self.statics.get(&key).cloned().unwrap_or(Value::Null);
+                    self.stack.push(v);
+                }
+                OpCode::SetStatic => {
+                    let key = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid static field key".to_string()),
+                    };
+                    let val = self.pop()?;
+                    self.statics.insert(key, val);
+                }
+                OpCode::NewList => {
+                    let n = inst.a;
+                    let mut items = vec![Value::Null; n];
+                    for i in (0..n).rev() {
+                        items[i] = self.pop()?;
+                    }
+                    self.stack.push(Value::List(Rc::new(RefCell::new(items))));
+                }
+                OpCode::NewMap => {
+                    let n = inst.a;
+                    let mut m = HashMap::new();
+                    for _ in 0..n {
+                        let v = self.pop()?;
+                        let k = self.pop()?;
+                        m.insert(k.map_key(), v);
+                    }
+                    self.stack.push(Value::Map(Rc::new(RefCell::new(m))));
+                }
+                OpCode::GetIndex => {
+                    let idx = self.pop()?;
+                    let obj = self.pop()?;
+                    match (obj, idx) {
+                        (Value::List(items), Value::Int(i)) => {
+                            let borrow = items.borrow();
+                            let pos = if i < 0 { borrow.len() as i64 + i } else { i } as usize;
+                            let v = borrow.get(pos).cloned().unwrap_or(Value::Null);
+                            self.stack.push(v);
+                        }
+                        (Value::Map(m), k) => {
+                            let v = m.borrow().get(&k.map_key()).cloned().unwrap_or(Value::Null);
+                            self.stack.push(v);
+                        }
+                        _ => self.stack.push(Value::Null),
+                    }
+                }
+                OpCode::SetIndex => {
+                    let val = self.pop()?;
+                    let idx = self.pop()?;
+                    let obj = self.pop()?;
+                    match (obj, idx) {
+                        (Value::List(items), Value::Int(i)) => {
+                            let mut borrow = items.borrow_mut();
+                            let pos = if i < 0 { borrow.len() as i64 + i } else { i } as usize;
+                            if pos < borrow.len() {
+                                borrow[pos] = val;
+                            }
+                        }
+                        (Value::Map(m), k) => {
+                            m.borrow_mut().insert(k.map_key(), val);
+                        }
+                        _ => {}
+                    }
+                }
+                OpCode::Add => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x + y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x + y),
+                        (Value::Int(x), Value::Float(y)) => Value::Float(x as f64 + y),
+                        (Value::Float(x), Value::Int(y)) => Value::Float(x + y as f64),
+                        (x, y) => Value::Str(format!("{}{}", x, y)),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Sub => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x - y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x - y),
+                        (Value::Int(x), Value::Float(y)) => Value::Float(x as f64 - y),
+                        (Value::Float(x), Value::Int(y)) => Value::Float(x - y as f64),
+                        _ => Value::Int(0),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Mul => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x * y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x * y),
+                        _ => Value::Int(0),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Div => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x / y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x / y),
+                        _ => Value::Int(0),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Mod => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x % y)),
+                        _ => self.stack.push(Value::Int(0)),
+                    }
+                }
+                OpCode::Neg => {
+                    let v = self.pop()?;
+                    match v {
+                        Value::Int(x) => self.stack.push(Value::Int(-x)),
+                        Value::Float(x) => self.stack.push(Value::Float(-x)),
+                        _ => self.stack.push(Value::Null),
+                    }
+                }
+                OpCode::Not => {
+                    let v = self.pop()?;
+                    self.stack.push(Value::Bool(!v.is_truthy()));
+                }
+                OpCode::Eq => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(Value::Bool(a.equals(&b)));
+                }
+                OpCode::Neq => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(Value::Bool(!a.equals(&b)));
+                }
+                OpCode::Lt => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x < y,
+                        (Value::Float(x), Value::Float(y)) => x < y,
+                        _ => false,
+                    };
+                    self.stack.push(Value::Bool(res));
+                }
+                OpCode::Lte => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x <= y,
+                        (Value::Float(x), Value::Float(y)) => x <= y,
+                        _ => false,
+                    };
+                    self.stack.push(Value::Bool(res));
+                }
+                OpCode::Gt => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x > y,
+                        (Value::Float(x), Value::Float(y)) => x > y,
+                        _ => false,
+                    };
+                    self.stack.push(Value::Bool(res));
+                }
+                OpCode::Gte => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x >= y,
+                        (Value::Float(x), Value::Float(y)) => x >= y,
+                        _ => false,
+                    };
+                    self.stack.push(Value::Bool(res));
+                }
+                OpCode::IsErr => {
+                    let v = self.pop()?;
+                    self.stack.push(Value::Bool(matches!(v, Value::Error(_))));
+                }
+                OpCode::UnwrapErr => {
+                    let v = self.pop()?;
+                    match v {
+                        Value::Error(inner) => self.stack.push(*inner),
+                        other => self.stack.push(other),
+                    }
+                }
+                OpCode::MakeErr => {
+                    let v = self.pop()?;
+                    self.stack.push(Value::Error(Box::new(v)));
+                }
+                OpCode::Jump => {
+                    self.frames.last_mut().unwrap().pc = inst.a;
+                }
+                OpCode::JumpIfFalse => {
+                    let v = self.pop()?;
+                    if !v.is_truthy() {
+                        self.frames.last_mut().unwrap().pc = inst.a;
+                    }
+                }
+                OpCode::JumpIfTrue => {
+                    let v = self.pop()?;
+                    if v.is_truthy() {
+                        self.frames.last_mut().unwrap().pc = inst.a;
+                    }
+                }
+                OpCode::Call => {
+                    let target = inst.a;
+                    let argc = inst.b;
+                    let local_count = self.mod_.functions[target].local_count;
+                    let mut locals = vec![Value::Null; local_count];
+                    for i in (0..argc).rev() {
+                        let v = self.pop()?;
+                        if i < locals.len() {
+                            locals[i] = v;
+                        }
+                    }
+                    self.frames.push(Frame {
+                        fn_idx: target,
+                        pc: 0,
+                        locals,
+                    });
+                }
+                OpCode::CallMethod => {
+                    let mname = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid method name constant".to_string()),
+                    };
+                    let argc = inst.b;
+                    let mut args = vec![Value::Null; argc];
+                    for i in (0..argc).rev() {
+                        args[i] = self.pop()?;
+                    }
+                    let cls_name = match &args[0] {
+                        Value::Object(o) => o.borrow().class_name.clone(),
+                        _ => return Err(format!("cannot call method '{}' on non-object", mname)),
+                    };
+                    let target = self
+                        .mod_
+                        .classes
+                        .get(&cls_name)
+                        .and_then(|c| c.methods.get(&mname).copied())
+                        .ok_or_else(|| format!("class '{}' has no method '{}'", cls_name, mname))?;
+                    let local_count = self.mod_.functions[target].local_count;
+                    let mut locals = vec![Value::Null; local_count];
+                    for (i, a) in args.into_iter().enumerate() {
+                        if i < locals.len() {
+                            locals[i] = a;
+                        }
+                    }
+                    self.frames.push(Frame {
+                        fn_idx: target,
+                        pc: 0,
+                        locals,
+                    });
+                }
+                OpCode::CallNative => {
+                    let name = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid native name constant".to_string()),
+                    };
+                    let argc = inst.b;
+                    let mut args = vec![Value::Null; argc];
+                    for i in (0..argc).rev() {
+                        args[i] = self.pop()?;
+                    }
+                    let res = self.call_native(&name, args)?;
+                    self.stack.push(res);
+                }
+                OpCode::Return => {
+                    let ret = self.pop().unwrap_or(Value::Null);
+                    self.frames.pop();
+                    if self.frames.is_empty() {
+                        return Ok(ret);
+                    }
+                    self.stack.push(ret);
+                }
+                OpCode::Propagate => {
+                    let v = self.pop()?;
+                    if matches!(v, Value::Error(_)) {
+                        self.frames.pop();
+                        if self.frames.is_empty() {
+                            return Ok(v);
+                        }
+                        self.stack.push(v);
+                    } else {
+                        self.stack.push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    fn call_native(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
+        match name {
+            "println" => {
+                let s = format!("{}\n", args.first().map(|v| v.to_string()).unwrap_or_default());
+                self.stdout.extend_from_slice(s.as_bytes());
+                Ok(Value::Null)
+            }
+            "print" => {
+                let s = args.first().map(|v| v.to_string()).unwrap_or_default();
+                self.stdout.extend_from_slice(s.as_bytes());
+                Ok(Value::Null)
+            }
+            "eprintln" => {
+                let s = format!("{}\n", args.first().map(|v| v.to_string()).unwrap_or_default());
+                self.stderr.extend_from_slice(s.as_bytes());
+                Ok(Value::Null)
+            }
+            "eprint" => {
+                let s = args.first().map(|v| v.to_string()).unwrap_or_default();
+                self.stderr.extend_from_slice(s.as_bytes());
+                Ok(Value::Null)
+            }
+            "toString" => Ok(Value::Str(args.first().map(|v| v.to_string()).unwrap_or_default())),
+            "len" => match args.first() {
+                Some(Value::Str(s)) => Ok(Value::Int(s.len() as i64)),
+                Some(Value::List(l)) => Ok(Value::Int(l.borrow().len() as i64)),
+                Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
+                _ => Ok(Value::Int(0)),
+            },
+            "__list_Add" => {
+                if let Value::List(l) = &args[0] {
+                    l.borrow_mut().push(args[1].clone());
+                }
+                Ok(Value::Null)
+            }
+            "__list_Len" => {
+                if let Value::List(l) = &args[0] {
+                    return Ok(Value::Int(l.borrow().len() as i64));
+                }
+                Ok(Value::Int(0))
+            }
+            "__list_Pop" => {
+                if let Value::List(l) = &args[0] {
+                    return Ok(l.borrow_mut().pop().unwrap_or(Value::Null));
+                }
+                Ok(Value::Null)
+            }
+            "__list_Clear" => {
+                if let Value::List(l) = &args[0] {
+                    l.borrow_mut().clear();
+                }
+                Ok(Value::Null)
+            }
+            "__list_Contains" => {
+                if let Value::List(l) = &args[0] {
+                    return Ok(Value::Bool(l.borrow().iter().any(|x| x.equals(&args[1]))));
+                }
+                Ok(Value::Bool(false))
+            }
+            "__map_Set" => {
+                if let Value::Map(m) = &args[0] {
+                    m.borrow_mut().insert(args[1].map_key(), args[2].clone());
+                }
+                Ok(Value::Null)
+            }
+            "__map_Get" => {
+                if let Value::Map(m) = &args[0] {
+                    return Ok(m.borrow().get(&args[1].map_key()).cloned().unwrap_or(Value::Null));
+                }
+                Ok(Value::Null)
+            }
+            "__map_ContainsKey" => {
+                if let Value::Map(m) = &args[0] {
+                    return Ok(Value::Bool(m.borrow().contains_key(&args[1].map_key())));
+                }
+                Ok(Value::Bool(false))
+            }
+            "__map_Len" => {
+                if let Value::Map(m) = &args[0] {
+                    return Ok(Value::Int(m.borrow().len() as i64));
+                }
+                Ok(Value::Int(0))
+            }
+            "__str_Len" => {
+                if let Value::Str(s) = &args[0] {
+                    return Ok(Value::Int(s.len() as i64));
+                }
+                Ok(Value::Int(0))
+            }
+            "__str_Trim" => {
+                if let Value::Str(s) = &args[0] {
+                    return Ok(Value::Str(s.trim().to_string()));
+                }
+                Ok(Value::Str(String::new()))
+            }
+            "__str_ToUpper" => {
+                if let Value::Str(s) = &args[0] {
+                    return Ok(Value::Str(s.to_uppercase()));
+                }
+                Ok(Value::Str(String::new()))
+            }
+            "__str_ToLower" => {
+                if let Value::Str(s) = &args[0] {
+                    return Ok(Value::Str(s.to_lowercase()));
+                }
+                Ok(Value::Str(String::new()))
+            }
+            "__str_Contains" => {
+                if let (Value::Str(s), Value::Str(sub)) = (&args[0], &args[1]) {
+                    return Ok(Value::Bool(s.contains(sub.as_str())));
+                }
+                Ok(Value::Bool(false))
+            }
+            "__str_StartsWith" => {
+                if let (Value::Str(s), Value::Str(p)) = (&args[0], &args[1]) {
+                    return Ok(Value::Bool(s.starts_with(p.as_str())));
+                }
+                Ok(Value::Bool(false))
+            }
+            "__str_EndsWith" => {
+                if let (Value::Str(s), Value::Str(p)) = (&args[0], &args[1]) {
+                    return Ok(Value::Bool(s.ends_with(p.as_str())));
+                }
+                Ok(Value::Bool(false))
+            }
+            "__str_Split" => {
+                if let (Value::Str(s), Value::Str(sep)) = (&args[0], &args[1]) {
+                    let parts = s.split(sep.as_str()).map(|p| Value::Str(p.to_string())).collect();
+                    return Ok(Value::List(Rc::new(RefCell::new(parts))));
+                }
+                Ok(Value::List(Rc::new(RefCell::new(Vec::new()))))
+            }
+            other => Err(format!("runtime error: unknown native function '{}'", other)),
+        }
+    }
+}

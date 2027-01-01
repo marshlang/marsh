@@ -1,0 +1,686 @@
+use std::collections::HashMap;
+
+use marsh_core::ir::*;
+use marsh_frontend::TokenKind;
+
+use crate::bytecode::{ClassInfo, FieldDefault, FuncInfo, Module, OpCode, Value};
+
+pub fn compile(prog: &Program) -> Result<Module, String> {
+    let mut mod_ = Module {
+        functions: Vec::new(),
+        func_index: HashMap::new(),
+        classes: HashMap::new(),
+        main_index: None,
+    };
+
+    // Reserve class method slots.
+    for cls_name in &prog.class_order {
+        let cls = &prog.classes[cls_name];
+        let mut field_names = Vec::new();
+        let mut field_defaults = Vec::new();
+        let mut cur = Some(cls_name.as_str());
+        while let Some(cn) = cur {
+            if let Some(c) = prog.classes.get(cn) {
+                for f in &c.fields {
+                    if !f.is_static && !field_names.contains(&f.name) {
+                        field_names.push(f.name.clone());
+                        let def = match &f.init {
+                            Some(e) => match &e.kind {
+                                ExprKind::Int(i) => FieldDefault::Int(*i),
+                                ExprKind::Float(fl) => FieldDefault::Float(*fl),
+                                ExprKind::Bool(b) => FieldDefault::Bool(*b),
+                                ExprKind::String(s) => FieldDefault::Str(s.clone()),
+                                ExprKind::List(_) => FieldDefault::EmptyList,
+                                ExprKind::Map(_) => FieldDefault::EmptyMap,
+                                _ => FieldDefault::Null,
+                            },
+                            None => FieldDefault::Null,
+                        };
+                        field_defaults.push((f.name.clone(), def));
+                    }
+                }
+                cur = c.base.as_deref();
+            } else {
+                break;
+            }
+        }
+        let mut methods = HashMap::new();
+        for m in &cls.methods {
+            if m.is_abstract || m.is_extern {
+                continue;
+            }
+            let full_name = format!("{}.{}", cls.name, m.name);
+            let idx = mod_.functions.len();
+            let arity = if m.is_static {
+                m.params.len()
+            } else {
+                m.params.len() + 1
+            };
+            mod_.functions.push(FuncInfo {
+                name: full_name.clone(),
+                arity,
+                local_count: 0,
+                is_test: false,
+                test_name: None,
+                is_skip: false,
+                skip_reason: None,
+                code: Vec::new(),
+                constants: Vec::new(),
+            });
+            mod_.func_index.insert(full_name, idx);
+            methods.insert(m.name.clone(), idx);
+        }
+        mod_.classes.insert(
+            cls.name.clone(),
+            ClassInfo {
+                name: cls.name.clone(),
+                field_names,
+                field_defaults,
+                methods,
+            },
+        );
+    }
+
+    // Reserve top-level function slots.
+    for fn_name in &prog.func_order {
+        let fn_def = &prog.functions[fn_name];
+        let idx = mod_.functions.len();
+        mod_.functions.push(FuncInfo {
+            name: fn_def.name.clone(),
+            arity: fn_def.params.len(),
+            local_count: 0,
+            is_test: fn_def.is_test,
+            test_name: fn_def.test_name.clone(),
+            is_skip: fn_def.is_skip,
+            skip_reason: fn_def.skip_reason.clone(),
+            code: Vec::new(),
+            constants: Vec::new(),
+        });
+        mod_.func_index.insert(fn_def.name.clone(), idx);
+        if fn_def.name == "main" {
+            mod_.main_index = Some(idx);
+        }
+    }
+
+    // Compile class methods.
+    for cls_name in &prog.class_order {
+        let cls = &prog.classes[cls_name];
+        for m in &cls.methods {
+            if m.is_abstract || m.is_extern {
+                continue;
+            }
+            if let Some(ref body) = m.body {
+                let fn_idx = mod_.classes[cls_name].methods[&m.name];
+                let mut c = FnCompiler::new(&mod_.func_index, !m.is_static);
+                if !m.is_static {
+                    c.add_local("this");
+                }
+                for p in &m.params {
+                    c.add_local(&p.name);
+                }
+                let mut fi = std::mem::replace(
+                    &mut mod_.functions[fn_idx],
+                    FuncInfo {
+                        name: String::new(),
+                        arity: 0,
+                        local_count: 0,
+                        is_test: false,
+                        test_name: None,
+                        is_skip: false,
+                        skip_reason: None,
+                        code: Vec::new(),
+                        constants: Vec::new(),
+                    },
+                );
+                c.compile_block(&mut fi, body)?;
+                fi.emit(OpCode::Null, 0, 0);
+                fi.emit(OpCode::Return, 0, 0);
+                fi.local_count = c.next_local;
+                mod_.functions[fn_idx] = fi;
+            }
+        }
+    }
+
+    // Compile top-level functions.
+    for fn_name in &prog.func_order {
+        let fn_def = &prog.functions[fn_name];
+        let fn_idx = mod_.func_index[fn_name];
+        let mut c = FnCompiler::new(&mod_.func_index, false);
+        for p in &fn_def.params {
+            c.add_local(&p.name);
+        }
+        let mut fi = std::mem::replace(
+            &mut mod_.functions[fn_idx],
+            FuncInfo {
+                name: String::new(),
+                arity: 0,
+                local_count: 0,
+                is_test: false,
+                test_name: None,
+                is_skip: false,
+                skip_reason: None,
+                code: Vec::new(),
+                constants: Vec::new(),
+            },
+        );
+        c.compile_block(&mut fi, &fn_def.body)?;
+        fi.emit(OpCode::Null, 0, 0);
+        fi.emit(OpCode::Return, 0, 0);
+        fi.local_count = c.next_local;
+        mod_.functions[fn_idx] = fi;
+    }
+
+    Ok(mod_)
+}
+
+struct FnCompiler<'a> {
+    func_index: &'a HashMap<String, usize>,
+    locals: HashMap<String, usize>,
+    next_local: usize,
+    in_method: bool,
+    tmp_id: usize,
+}
+
+impl<'a> FnCompiler<'a> {
+    fn new(func_index: &'a HashMap<String, usize>, in_method: bool) -> Self {
+        Self {
+            func_index,
+            locals: HashMap::new(),
+            next_local: 0,
+            in_method,
+            tmp_id: 0,
+        }
+    }
+
+    fn add_local(&mut self, name: &str) -> usize {
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.locals.insert(name.to_string(), slot);
+        slot
+    }
+
+    fn fresh_temp(&mut self) -> usize {
+        self.tmp_id += 1;
+        let slot = self.next_local;
+        self.next_local += 1;
+        slot
+    }
+
+    fn compile_block(&mut self, fi: &mut FuncInfo, block: &Block) -> Result<(), String> {
+        for st in &block.stmts {
+            self.compile_stmt(fi, st)?;
+        }
+        Ok(())
+    }
+
+    fn compile_stmt(&mut self, fi: &mut FuncInfo, st: &Stmt) -> Result<(), String> {
+        match st {
+            Stmt::Block(b) => self.compile_block(fi, b),
+            Stmt::VarDecl { name, init, .. } => {
+                if let Some(ref e) = init {
+                    self.compile_expr(fi, e)?;
+                } else {
+                    fi.emit(OpCode::Null, 0, 0);
+                }
+                let slot = self.add_local(name);
+                fi.emit(OpCode::StoreLocal, slot, 0);
+                Ok(())
+            }
+            Stmt::Assign { target, op, value } => {
+                if *op == TokenKind::Assign {
+                    self.compile_assign_target(fi, target, value)
+                } else {
+                    self.compile_expr(fi, target)?;
+                    self.compile_expr(fi, value)?;
+                    let bin_op = match op {
+                        TokenKind::PlusEq => OpCode::Add,
+                        TokenKind::MinusEq => OpCode::Sub,
+                        TokenKind::StarEq => OpCode::Mul,
+                        TokenKind::SlashEq => OpCode::Div,
+                        TokenKind::PercentEq => OpCode::Mod,
+                        _ => OpCode::Add,
+                    };
+                    fi.emit(bin_op, 0, 0);
+                    let tmp = self.fresh_temp();
+                    fi.emit(OpCode::StoreLocal, tmp, 0);
+                    self.store_target_from_slot(fi, target, tmp)
+                }
+            }
+            Stmt::Expr(e) => {
+                self.compile_expr(fi, e)?;
+                fi.emit(OpCode::Pop, 0, 0);
+                Ok(())
+            }
+            Stmt::If { cond, then_block, else_stmt } => {
+                self.compile_expr(fi, cond)?;
+                let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                self.compile_block(fi, then_block)?;
+                if let Some(ref es) = else_stmt {
+                    let je = fi.emit(OpCode::Jump, 0, 0);
+                    fi.patch(jf, fi.code.len());
+                    self.compile_stmt(fi, es)?;
+                    fi.patch(je, fi.code.len());
+                } else {
+                    fi.patch(jf, fi.code.len());
+                }
+                Ok(())
+            }
+            Stmt::While { cond, body } => {
+                let start = fi.code.len();
+                self.compile_expr(fi, cond)?;
+                let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                self.compile_block(fi, body)?;
+                fi.emit(OpCode::Jump, start, 0);
+                fi.patch(jf, fi.code.len());
+                Ok(())
+            }
+            Stmt::For { init, cond, post, body } => {
+                if let Some(ref i) = init {
+                    self.compile_stmt(fi, i)?;
+                }
+                let start = fi.code.len();
+                let mut jf = None;
+                if let Some(ref c) = cond {
+                    self.compile_expr(fi, c)?;
+                    jf = Some(fi.emit(OpCode::JumpIfFalse, 0, 0));
+                }
+                self.compile_block(fi, body)?;
+                if let Some(ref p) = post {
+                    self.compile_stmt(fi, p)?;
+                }
+                fi.emit(OpCode::Jump, start, 0);
+                if let Some(j) = jf {
+                    fi.patch(j, fi.code.len());
+                }
+                Ok(())
+            }
+            Stmt::ForEach { name, iterable, range_start, range_end, body, .. } => {
+                if let (Some(rs), Some(re)) = (range_start, range_end) {
+                    self.compile_expr(fi, rs)?;
+                    let idx_slot = self.add_local(name);
+                    fi.emit(OpCode::StoreLocal, idx_slot, 0);
+                    self.compile_expr(fi, re)?;
+                    let end_slot = self.fresh_temp();
+                    fi.emit(OpCode::StoreLocal, end_slot, 0);
+                    let start = fi.code.len();
+                    fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                    fi.emit(OpCode::LoadLocal, end_slot, 0);
+                    fi.emit(OpCode::Lt, 0, 0);
+                    let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                    self.compile_block(fi, body)?;
+                    fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                    let one = fi.add_const(Value::Int(1));
+                    fi.emit(OpCode::Const, one, 0);
+                    fi.emit(OpCode::Add, 0, 0);
+                    fi.emit(OpCode::StoreLocal, idx_slot, 0);
+                    fi.emit(OpCode::Jump, start, 0);
+                    fi.patch(jf, fi.code.len());
+                    return Ok(());
+                }
+                if let Some(it) = iterable {
+                    self.compile_expr(fi, it)?;
+                    let list_slot = self.fresh_temp();
+                    fi.emit(OpCode::StoreLocal, list_slot, 0);
+                    let idx_slot = self.fresh_temp();
+                    let zero = fi.add_const(Value::Int(0));
+                    fi.emit(OpCode::Const, zero, 0);
+                    fi.emit(OpCode::StoreLocal, idx_slot, 0);
+                    let item_slot = self.add_local(name);
+                    let start = fi.code.len();
+                    fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                    fi.emit(OpCode::LoadLocal, list_slot, 0);
+                    let len_name = fi.add_const(Value::Str("__list_Len".to_string()));
+                    fi.emit(OpCode::CallNative, len_name, 1);
+                    fi.emit(OpCode::Lt, 0, 0);
+                    let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                    fi.emit(OpCode::LoadLocal, list_slot, 0);
+                    fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                    fi.emit(OpCode::GetIndex, 0, 0);
+                    fi.emit(OpCode::StoreLocal, item_slot, 0);
+                    self.compile_block(fi, body)?;
+                    fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                    let one = fi.add_const(Value::Int(1));
+                    fi.emit(OpCode::Const, one, 0);
+                    fi.emit(OpCode::Add, 0, 0);
+                    fi.emit(OpCode::StoreLocal, idx_slot, 0);
+                    fi.emit(OpCode::Jump, start, 0);
+                    fi.patch(jf, fi.code.len());
+                }
+                Ok(())
+            }
+            Stmt::Return(v) => {
+                if let Some(ref e) = v {
+                    self.compile_expr(fi, e)?;
+                } else {
+                    fi.emit(OpCode::Null, 0, 0);
+                }
+                fi.emit(OpCode::Return, 0, 0);
+                Ok(())
+            }
+            Stmt::Fail(v) => {
+                self.compile_expr(fi, v)?;
+                fi.emit(OpCode::MakeErr, 0, 0);
+                fi.emit(OpCode::Return, 0, 0);
+                Ok(())
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Defer(_) => Ok(()),
+        }
+    }
+
+    fn compile_assign_target(&mut self, fi: &mut FuncInfo, target: &Expr, value: &Expr) -> Result<(), String> {
+        match &target.kind {
+            ExprKind::VarRef(name) => {
+                self.compile_expr(fi, value)?;
+                if let Some(&slot) = self.locals.get(name) {
+                    fi.emit(OpCode::StoreLocal, slot, 0);
+                }
+                Ok(())
+            }
+            ExprKind::FieldRef { object, name, .. } => {
+                if let Some(ref obj) = object {
+                    self.compile_expr(fi, obj)?;
+                } else if self.in_method {
+                    fi.emit(OpCode::LoadLocal, 0, 0);
+                }
+                self.compile_expr(fi, value)?;
+                let cname = fi.add_const(Value::Str(name.clone()));
+                fi.emit(OpCode::SetField, cname, 0);
+                Ok(())
+            }
+            ExprKind::StaticFieldRef { owner, name } => {
+                self.compile_expr(fi, value)?;
+                let key = fi.add_const(Value::Str(format!("{}.{}", owner, name)));
+                fi.emit(OpCode::SetStatic, key, 0);
+                Ok(())
+            }
+            ExprKind::Index { object, index } => {
+                self.compile_expr(fi, object)?;
+                self.compile_expr(fi, index)?;
+                self.compile_expr(fi, value)?;
+                fi.emit(OpCode::SetIndex, 0, 0);
+                Ok(())
+            }
+            _ => Err("unsupported assignment target".to_string()),
+        }
+    }
+
+    fn store_target_from_slot(&mut self, fi: &mut FuncInfo, target: &Expr, slot: usize) -> Result<(), String> {
+        match &target.kind {
+            ExprKind::VarRef(name) => {
+                fi.emit(OpCode::LoadLocal, slot, 0);
+                if let Some(&dst) = self.locals.get(name) {
+                    fi.emit(OpCode::StoreLocal, dst, 0);
+                }
+                Ok(())
+            }
+            ExprKind::FieldRef { object, name, .. } => {
+                if let Some(ref obj) = object {
+                    self.compile_expr(fi, obj)?;
+                } else if self.in_method {
+                    fi.emit(OpCode::LoadLocal, 0, 0);
+                }
+                fi.emit(OpCode::LoadLocal, slot, 0);
+                let cname = fi.add_const(Value::Str(name.clone()));
+                fi.emit(OpCode::SetField, cname, 0);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn compile_expr(&mut self, fi: &mut FuncInfo, ex: &Expr) -> Result<(), String> {
+        match &ex.kind {
+            ExprKind::Int(v) => {
+                let c = fi.add_const(Value::Int(*v));
+                fi.emit(OpCode::Const, c, 0);
+            }
+            ExprKind::Float(v) => {
+                let c = fi.add_const(Value::Float(*v));
+                fi.emit(OpCode::Const, c, 0);
+            }
+            ExprKind::String(s) => {
+                let c = fi.add_const(Value::Str(s.clone()));
+                fi.emit(OpCode::Const, c, 0);
+            }
+            ExprKind::Char(ch) => {
+                let c = fi.add_const(Value::Char(*ch));
+                fi.emit(OpCode::Const, c, 0);
+            }
+            ExprKind::Bool(true) => {
+                fi.emit(OpCode::True, 0, 0);
+            }
+            ExprKind::Bool(false) => {
+                fi.emit(OpCode::False, 0, 0);
+            }
+            ExprKind::Null => {
+                fi.emit(OpCode::Null, 0, 0);
+            }
+            ExprKind::This => {
+                fi.emit(OpCode::LoadLocal, 0, 0);
+            }
+            ExprKind::VarRef(name) => {
+                if let Some(&slot) = self.locals.get(name) {
+                    fi.emit(OpCode::LoadLocal, slot, 0);
+                } else {
+                    fi.emit(OpCode::Null, 0, 0);
+                }
+            }
+            ExprKind::EnumVariant { enum_name, variant, ordinal } => {
+                let c = fi.add_const(Value::Enum {
+                    enum_name: enum_name.clone(),
+                    variant: variant.clone(),
+                    ordinal: *ordinal,
+                });
+                fi.emit(OpCode::Const, c, 0);
+            }
+            ExprKind::FieldRef { object, name, .. } => {
+                if let Some(ref obj) = object {
+                    self.compile_expr(fi, obj)?;
+                } else if self.in_method {
+                    fi.emit(OpCode::LoadLocal, 0, 0);
+                }
+                let cname = fi.add_const(Value::Str(name.clone()));
+                fi.emit(OpCode::GetField, cname, 0);
+            }
+            ExprKind::StaticFieldRef { owner, name } => {
+                let key = fi.add_const(Value::Str(format!("{}.{}", owner, name)));
+                fi.emit(OpCode::GetStatic, key, 0);
+            }
+            ExprKind::InterpString(parts) => {
+                let mut count = 0;
+                for p in parts {
+                    match p {
+                        InterpPart::Text(t) => {
+                            let c = fi.add_const(Value::Str(t.clone()));
+                            fi.emit(OpCode::Const, c, 0);
+                        }
+                        InterpPart::Expr(e) => {
+                            self.compile_expr(fi, e)?;
+                        }
+                    }
+                    count += 1;
+                    if count > 1 {
+                        fi.emit(OpCode::Add, 0, 0);
+                    }
+                }
+                if count == 0 {
+                    let c = fi.add_const(Value::Str(String::new()));
+                    fi.emit(OpCode::Const, c, 0);
+                }
+            }
+            ExprKind::List(elems) => {
+                for e in elems {
+                    self.compile_expr(fi, e)?;
+                }
+                fi.emit(OpCode::NewList, elems.len(), 0);
+            }
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    self.compile_expr(fi, k)?;
+                    self.compile_expr(fi, v)?;
+                }
+                fi.emit(OpCode::NewMap, entries.len(), 0);
+            }
+            ExprKind::Unary { op, expr } => {
+                self.compile_expr(fi, expr)?;
+                match op {
+                    TokenKind::Minus => fi.emit(OpCode::Neg, 0, 0),
+                    TokenKind::Bang => fi.emit(OpCode::Not, 0, 0),
+                    _ => 0,
+                };
+            }
+            ExprKind::IncDec { op, target, prefix } => {
+                self.compile_expr(fi, target)?;
+                let old_slot = self.fresh_temp();
+                fi.emit(OpCode::Dup, 0, 0);
+                fi.emit(OpCode::StoreLocal, old_slot, 0);
+                let one = fi.add_const(Value::Int(1));
+                fi.emit(OpCode::Const, one, 0);
+                if *op == TokenKind::PlusPlus {
+                    fi.emit(OpCode::Add, 0, 0);
+                } else {
+                    fi.emit(OpCode::Sub, 0, 0);
+                }
+                let new_slot = self.fresh_temp();
+                fi.emit(OpCode::StoreLocal, new_slot, 0);
+                self.store_target_from_slot(fi, target, new_slot)?;
+                if *prefix {
+                    fi.emit(OpCode::LoadLocal, new_slot, 0);
+                } else {
+                    fi.emit(OpCode::LoadLocal, old_slot, 0);
+                }
+            }
+            ExprKind::Binary { left, op, right } => {
+                if *op == TokenKind::And {
+                    self.compile_expr(fi, left)?;
+                    let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                    self.compile_expr(fi, right)?;
+                    let je = fi.emit(OpCode::Jump, 0, 0);
+                    fi.patch(jf, fi.code.len());
+                    fi.emit(OpCode::False, 0, 0);
+                    fi.patch(je, fi.code.len());
+                    return Ok(());
+                }
+                if *op == TokenKind::OrOp {
+                    self.compile_expr(fi, left)?;
+                    let jt = fi.emit(OpCode::JumpIfTrue, 0, 0);
+                    self.compile_expr(fi, right)?;
+                    let je = fi.emit(OpCode::Jump, 0, 0);
+                    fi.patch(jt, fi.code.len());
+                    fi.emit(OpCode::True, 0, 0);
+                    fi.patch(je, fi.code.len());
+                    return Ok(());
+                }
+                self.compile_expr(fi, left)?;
+                self.compile_expr(fi, right)?;
+                let code = match op {
+                    TokenKind::Plus => OpCode::Add,
+                    TokenKind::Minus => OpCode::Sub,
+                    TokenKind::Star => OpCode::Mul,
+                    TokenKind::Slash => OpCode::Div,
+                    TokenKind::Percent => OpCode::Mod,
+                    TokenKind::Eq => OpCode::Eq,
+                    TokenKind::Neq => OpCode::Neq,
+                    TokenKind::Lt => OpCode::Lt,
+                    TokenKind::Lte => OpCode::Lte,
+                    TokenKind::Gt => OpCode::Gt,
+                    TokenKind::Gte => OpCode::Gte,
+                    _ => OpCode::Add,
+                };
+                fi.emit(code, 0, 0);
+            }
+            ExprKind::Ternary { cond, then_expr, else_expr } => {
+                self.compile_expr(fi, cond)?;
+                let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                self.compile_expr(fi, then_expr)?;
+                let je = fi.emit(OpCode::Jump, 0, 0);
+                fi.patch(jf, fi.code.len());
+                self.compile_expr(fi, else_expr)?;
+                fi.patch(je, fi.code.len());
+            }
+            ExprKind::Index { object, index } => {
+                self.compile_expr(fi, object)?;
+                self.compile_expr(fi, index)?;
+                fi.emit(OpCode::GetIndex, 0, 0);
+            }
+            ExprKind::New { class_name, args } => {
+                for a in args {
+                    self.compile_expr(fi, a)?;
+                }
+                let cn = fi.add_const(Value::Str(class_name.clone()));
+                fi.emit(OpCode::NewObj, cn, args.len());
+            }
+            ExprKind::Call { func_name, is_native, receiver, method, args, .. } => {
+                if *is_native {
+                    let mut argc = 0;
+                    if let Some(ref recv) = receiver {
+                        self.compile_expr(fi, recv)?;
+                        argc += 1;
+                    }
+                    for a in args {
+                        self.compile_expr(fi, a)?;
+                        argc += 1;
+                    }
+                    let n = func_name.clone().unwrap_or_default();
+                    let nc = fi.add_const(Value::Str(n));
+                    fi.emit(OpCode::CallNative, nc, argc);
+                    return Ok(());
+                }
+                if let Some(ref recv) = receiver {
+                    self.compile_expr(fi, recv)?;
+                    for a in args {
+                        self.compile_expr(fi, a)?;
+                    }
+                    let mname = method.clone().unwrap_or_default();
+                    let mc = fi.add_const(Value::Str(mname));
+                    fi.emit(OpCode::CallMethod, mc, args.len() + 1);
+                    return Ok(());
+                }
+                if let Some(ref fname) = func_name {
+                    for a in args {
+                        self.compile_expr(fi, a)?;
+                    }
+                    if let Some(&idx) = self.func_index.get(fname) {
+                        fi.emit(OpCode::Call, idx, args.len());
+                    } else {
+                        fi.emit(OpCode::Null, 0, 0);
+                    }
+                }
+            }
+            ExprKind::Propagate(inner) => {
+                self.compile_expr(fi, inner)?;
+                fi.emit(OpCode::Propagate, 0, 0);
+            }
+            ExprKind::Or { expr, fallback, err_name, handler } => {
+                self.compile_expr(fi, expr)?;
+                let tmp = self.fresh_temp();
+                fi.emit(OpCode::StoreLocal, tmp, 0);
+                fi.emit(OpCode::LoadLocal, tmp, 0);
+                fi.emit(OpCode::IsErr, 0, 0);
+                let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                if let Some(ref fb) = fallback {
+                    self.compile_expr(fi, fb)?;
+                } else if let Some(ref h) = handler {
+                    if let Some(ref en) = err_name {
+                        fi.emit(OpCode::LoadLocal, tmp, 0);
+                        fi.emit(OpCode::UnwrapErr, 0, 0);
+                        let es = self.add_local(en);
+                        fi.emit(OpCode::StoreLocal, es, 0);
+                    }
+                    self.compile_block(fi, h)?;
+                    fi.emit(OpCode::Null, 0, 0);
+                } else {
+                    fi.emit(OpCode::Null, 0, 0);
+                }
+                let je = fi.emit(OpCode::Jump, 0, 0);
+                fi.patch(jf, fi.code.len());
+                fi.emit(OpCode::LoadLocal, tmp, 0);
+                fi.patch(je, fi.code.len());
+            }
+            _ => {
+                fi.emit(OpCode::Null, 0, 0);
+            }
+        }
+        Ok(())
+    }
+}

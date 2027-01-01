@@ -308,13 +308,15 @@ impl Checker {
         }
         for f in &d.fields {
             let ty = self.resolve_type(&f.ty);
+            let mut sc = Scope::new();
+            let init = f.init.as_ref().map(|e| self.check_expr(e, &mut sc));
             fields.push(FieldDef {
                 name: f.name.clone(),
                 owner: d.name.clone(),
                 ty,
                 visibility: f.visibility,
                 is_static: f.is_static,
-                init: None,
+                init,
             });
         }
         for pr in &d.properties {
