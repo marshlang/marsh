@@ -996,11 +996,25 @@ impl Parser {
     fn parse_foreach(&mut self) -> Option<Stmt> {
         let sp = self.advance().span; // foreach
         self.match_tok(TokenKind::Var);
-        let name = self.expect(TokenKind::Ident, "expected loop variable name")?.literal;
+        let (name, names) = if self.match_tok(TokenKind::LParen) {
+            let mut list = Vec::new();
+            while !self.at_end() && !self.check(TokenKind::RParen) {
+                let n = self.expect(TokenKind::Ident, "expected loop variable name")?.literal;
+                list.push(n);
+                if !self.match_tok(TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RParen, "expected ')' after foreach destructuring variables");
+            (String::new(), list)
+        } else {
+            let n = self.expect(TokenKind::Ident, "expected loop variable name")?.literal;
+            (n, Vec::new())
+        };
         self.expect(TokenKind::In, "expected 'in' in foreach");
         let iterable = self.parse_expr()?;
         let body = self.parse_block()?;
-        Some(Stmt::ForEach { span: sp, name, iterable, body })
+        Some(Stmt::ForEach { span: sp, name, names, iterable, body })
     }
 
     pub fn parse_expr(&mut self) -> Option<Expr> {

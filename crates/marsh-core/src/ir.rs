@@ -207,6 +207,7 @@ pub enum Stmt {
     },
     ForEach {
         name: String,
+        names: Vec<String>,
         elem_type: Type,
         iterable: Option<Expr>,
         range_start: Option<Expr>,

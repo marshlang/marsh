@@ -377,7 +377,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 Ok(())
             }
-            Stmt::ForEach { name, iterable, range_start, range_end, body, .. } => {
+            Stmt::ForEach { name, names, iterable, range_start, range_end, body, .. } => {
                 if let (Some(rs), Some(re)) = (range_start, range_end) {
                     self.compile_expr(fi, rs)?;
                     let idx_slot = self.add_local(name);
@@ -401,11 +401,59 @@ impl<'a> FnCompiler<'a> {
                     return Ok(());
                 }
                 if let Some(it) = iterable {
+                    if matches!(it.ty, Type::Map(_, _)) && names.len() == 2 {
+                        self.compile_expr(fi, it)?;
+                        let map_slot = self.fresh_temp();
+                        fi.emit(OpCode::StoreLocal, map_slot, 0);
+                        fi.emit(OpCode::LoadLocal, map_slot, 0);
+                        let keys_name = fi.add_const(Value::Str("__map_Keys".to_string()));
+                        fi.emit(OpCode::CallNative, keys_name, 1);
+                        let keys_slot = self.fresh_temp();
+                        fi.emit(OpCode::StoreLocal, keys_slot, 0);
+                        let idx_slot = self.fresh_temp();
+                        let zero = fi.add_const(Value::Int(0));
+                        fi.emit(OpCode::Const, zero, 0);
+                        fi.emit(OpCode::StoreLocal, idx_slot, 0);
+                        let k_slot = self.add_local(&names[0]);
+                        let v_slot = self.add_local(&names[1]);
+                        let start = fi.code.len();
+                        fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                        fi.emit(OpCode::LoadLocal, keys_slot, 0);
+                        let len_name = fi.add_const(Value::Str("system.convert.len".to_string()));
+                        fi.emit(OpCode::CallNative, len_name, 1);
+                        fi.emit(OpCode::Lt, 0, 0);
+                        let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                        fi.emit(OpCode::LoadLocal, keys_slot, 0);
+                        fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                        fi.emit(OpCode::GetIndex, 0, 0);
+                        self.emit_init_local(fi, &names[0], k_slot);
+                        fi.emit(OpCode::LoadLocal, map_slot, 0);
+                        self.emit_load_local(fi, &names[0], k_slot);
+                        fi.emit(OpCode::GetIndex, 0, 0);
+                        self.emit_init_local(fi, &names[1], v_slot);
+                        self.compile_block(fi, body)?;
+                        fi.emit(OpCode::LoadLocal, idx_slot, 0);
+                        let one = fi.add_const(Value::Int(1));
+                        fi.emit(OpCode::Const, one, 0);
+                        fi.emit(OpCode::Add, 0, 0);
+                        fi.emit(OpCode::StoreLocal, idx_slot, 0);
+                        fi.emit(OpCode::Jump, start, 0);
+                        fi.patch(jf, fi.code.len());
+                        return Ok(());
+                    }
                     if matches!(it.ty, Type::Chan(_)) {
                         self.compile_expr(fi, it)?;
                         let ch_slot = self.fresh_temp();
                         fi.emit(OpCode::StoreLocal, ch_slot, 0);
-                        let item_slot = self.add_local(name);
+                        let item_slot = if names.is_empty() {
+                            self.add_local(name)
+                        } else {
+                            self.fresh_temp()
+                        };
+                        let name_slots: Vec<(String, usize)> = names
+                            .iter()
+                            .map(|n| (n.clone(), self.add_local(n)))
+                            .collect();
                         let start = fi.code.len();
                         fi.emit(OpCode::LoadLocal, ch_slot, 0);
                         let recv_name = fi.add_const(Value::Str("__chan_Recv".to_string()));
@@ -415,6 +463,13 @@ impl<'a> FnCompiler<'a> {
                         fi.emit(OpCode::Null, 0, 0);
                         fi.emit(OpCode::Neq, 0, 0);
                         let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                        for (i, (n, s)) in name_slots.iter().enumerate() {
+                            fi.emit(OpCode::LoadLocal, item_slot, 0);
+                            let ic = fi.add_const(Value::Int(i as i64));
+                            fi.emit(OpCode::Const, ic, 0);
+                            fi.emit(OpCode::GetIndex, 0, 0);
+                            self.emit_init_local(fi, n, *s);
+                        }
                         self.compile_block(fi, body)?;
                         fi.emit(OpCode::Jump, start, 0);
                         fi.patch(jf, fi.code.len());
@@ -427,7 +482,15 @@ impl<'a> FnCompiler<'a> {
                     let zero = fi.add_const(Value::Int(0));
                     fi.emit(OpCode::Const, zero, 0);
                     fi.emit(OpCode::StoreLocal, idx_slot, 0);
-                    let item_slot = self.add_local(name);
+                    let item_slot = if names.is_empty() {
+                        self.add_local(name)
+                    } else {
+                        self.fresh_temp()
+                    };
+                    let name_slots: Vec<(String, usize)> = names
+                        .iter()
+                        .map(|n| (n.clone(), self.add_local(n)))
+                        .collect();
                     let start = fi.code.len();
                     fi.emit(OpCode::LoadLocal, idx_slot, 0);
                     fi.emit(OpCode::LoadLocal, list_slot, 0);
@@ -439,6 +502,13 @@ impl<'a> FnCompiler<'a> {
                     fi.emit(OpCode::LoadLocal, idx_slot, 0);
                     fi.emit(OpCode::GetIndex, 0, 0);
                     fi.emit(OpCode::StoreLocal, item_slot, 0);
+                    for (i, (n, s)) in name_slots.iter().enumerate() {
+                        fi.emit(OpCode::LoadLocal, item_slot, 0);
+                        let ic = fi.add_const(Value::Int(i as i64));
+                        fi.emit(OpCode::Const, ic, 0);
+                        fi.emit(OpCode::GetIndex, 0, 0);
+                        self.emit_init_local(fi, n, *s);
+                    }
                     self.compile_block(fi, body)?;
                     fi.emit(OpCode::LoadLocal, idx_slot, 0);
                     let one = fi.add_const(Value::Int(1));
@@ -1105,7 +1175,7 @@ fn collect_free_vars_stmt(st: &Stmt, bound: &mut HashSet<String>, free: &mut Has
             }
             collect_free_vars_block(body, &mut fbound, free);
         }
-        Stmt::ForEach { name, iterable, range_start, range_end, body, .. } => {
+        Stmt::ForEach { name, names, iterable, range_start, range_end, body, .. } => {
             if let Some(ref it) = iterable {
                 collect_free_vars_expr(it, bound, free);
             }
@@ -1116,7 +1186,13 @@ fn collect_free_vars_stmt(st: &Stmt, bound: &mut HashSet<String>, free: &mut Has
                 collect_free_vars_expr(re, bound, free);
             }
             let mut fbound = bound.clone();
-            fbound.insert(name.clone());
+            if !names.is_empty() {
+                for n in names {
+                    fbound.insert(n.clone());
+                }
+            } else {
+                fbound.insert(name.clone());
+            }
             collect_free_vars_block(body, &mut fbound, free);
         }
         Stmt::Return(Some(e)) | Stmt::Fail(e) => collect_free_vars_expr(e, bound, free),

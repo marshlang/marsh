@@ -197,6 +197,7 @@ pub enum Stmt {
     ForEach {
         span: Span,
         name: String,
+        names: Vec<String>,
         iterable: Expr,
         body: Block,
     },

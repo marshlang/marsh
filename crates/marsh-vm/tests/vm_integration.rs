@@ -300,3 +300,39 @@ int main() {
         "[INFO] Started\n[WARN] Disk low\n[INFO] Crash!\n"
     );
 }
+
+#[test]
+fn foreach_destructuring_map_and_tuples() {
+    let tmp = std::env::temp_dir().join("marsh_vm_foreach_destr_test.mr");
+    let src = r#"
+use System.Console;
+
+int main() {
+    Map<string, int> scores = { "alice": 10, "bob": 20 };
+    var sum = 0;
+    foreach var (k, v) in scores {
+        sum += v;
+    }
+    Console.WriteLine($"sum={sum}");
+
+    var pairs = [(1, "a"), (2, "b")];
+    foreach var (n, s) in pairs {
+        Console.WriteLine($"{n}:{s}");
+    }
+    return 0;
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+
+    let root = repo_root();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+    let mut vm = Vm::new(mod_);
+    let code = vm.run().expect("run");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(code, 0);
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), "sum=30\n1:a\n2:b\n");
+}

@@ -613,7 +613,7 @@ impl Checker {
                 let b = self.check_block(body, sc);
                 Stmt::For { init: i, cond: c, post: p, body: b }
             }
-            ast::Stmt::ForEach { name, iterable, body, .. } => {
+            ast::Stmt::ForEach { name, names, iterable, body, .. } => {
                 if let ast::Expr::Range { start, end, .. } = iterable {
                     let s = self.check_expr(start, sc);
                     let e = self.check_expr(end, sc);
@@ -621,6 +621,7 @@ impl Checker {
                     let b = self.check_block(body, sc);
                     return Stmt::ForEach {
                         name: name.clone(),
+                        names: Vec::new(),
                         elem_type: Type::Int,
                         iterable: None,
                         range_start: Some(s),
@@ -634,10 +635,37 @@ impl Checker {
                     Type::String => Type::Char,
                     _ => Type::Any,
                 };
-                sc.define(name.clone(), elem_ty.clone());
+                if !names.is_empty() {
+                    match &it.ty {
+                        Type::Map(k, v) if names.len() == 2 => {
+                            sc.define(names[0].clone(), (**k).clone());
+                            sc.define(names[1].clone(), (**v).clone());
+                        }
+                        Type::List(e) | Type::Chan(e) => {
+                            if let Type::Tuple(ref ts) = **e {
+                                for (i, n) in names.iter().enumerate() {
+                                    let t = ts.get(i).cloned().unwrap_or(Type::Any);
+                                    sc.define(n.clone(), t);
+                                }
+                            } else {
+                                for n in names {
+                                    sc.define(n.clone(), Type::Any);
+                                }
+                            }
+                        }
+                        _ => {
+                            for n in names {
+                                sc.define(n.clone(), Type::Any);
+                            }
+                        }
+                    }
+                } else {
+                    sc.define(name.clone(), elem_ty.clone());
+                }
                 let b = self.check_block(body, sc);
                 Stmt::ForEach {
                     name: name.clone(),
+                    names: names.clone(),
                     elem_type: elem_ty,
                     iterable: Some(it),
                     range_start: None,
