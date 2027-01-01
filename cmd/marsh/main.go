@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/marshlang/marsh/internal/aot"
+	"github.com/marshlang/marsh/internal/bundle"
 	"github.com/marshlang/marsh/internal/bytecode"
 	"github.com/marshlang/marsh/internal/checker"
 	"github.com/marshlang/marsh/internal/compiler"
@@ -25,8 +25,8 @@ const usage = `Marsh - lightweight object-oriented programming language
 Usage:
   marsh new <name>               Create a new Marsh project with marsh.toml
   marsh run [file.mr|.mrb]       Execute a project or Marsh file/bytecode
-  marsh build [file.mr] [--native|--emit-go] [-o out]
-                                 Compile to .mrb bytecode, native binary (Go AOT), or Go
+  marsh build [file.mr] [--contained] [-o out]
+                                 Compile to .mrb bytecode or self-contained executable
   marsh test [file|dir]          Run @test functions in src/ and tests/
   marsh check [file.mr]          Parse and typecheck a project or file
   marsh fmt [-w] <file.mr>       Format a Marsh source file
@@ -37,6 +37,29 @@ Usage:
 const version = "0.1.0-dev"
 
 func main() {
+	if exe, err := os.Executable(); err == nil {
+		if data, ok, err := bundle.ReadEmbedded(exe); ok {
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			mod, err := bytecode.Decode(data)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			machine := vm.New(mod)
+			machine.Stdout = os.Stdout
+			machine.Stderr = os.Stderr
+			machine.Args = os.Args[1:]
+			code, err := machine.Run()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(code)
+		}
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -95,14 +118,11 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 0
 	case "build":
 		var path, outPath string
-		native := false
-		emitGo := false
+		contained := false
 		for i := 1; i < len(args); i++ {
 			switch args[i] {
-			case "--native":
-				native = true
-			case "--emit-go":
-				emitGo = true
+			case "--contained":
+				contained = true
 			case "-o":
 				if i+1 < len(args) {
 					i++
@@ -127,10 +147,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		}
 		if outPath == "" {
 			base := strings.TrimSuffix(path, filepath.Ext(path))
-			if native {
+			if contained {
 				outPath = base
-			} else if emitGo {
-				outPath = base + ".go"
 			} else {
 				outPath = base + ".mrb"
 			}
@@ -145,27 +163,6 @@ func run(args []string, stdout, stderr *os.File) int {
 				return 1
 			}
 		}
-		if emitGo {
-			goSrc, err := aot.GenerateGo(prog)
-			if err != nil {
-				fmt.Fprintf(stderr, "%v\n", err)
-				return 1
-			}
-			if err := os.WriteFile(outPath, []byte(goSrc), 0o644); err != nil {
-				fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)
-				return 1
-			}
-			fmt.Fprintf(stdout, "emitted: %s\n", outPath)
-			return 0
-		}
-		if native {
-			if err := aot.BuildNativeGo(prog, outPath); err != nil {
-				fmt.Fprintf(stderr, "%v\n", err)
-				return 1
-			}
-			fmt.Fprintf(stdout, "built native: %s\n", outPath)
-			return 0
-		}
 		mod, err := compiler.Compile(prog)
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
@@ -175,6 +172,19 @@ func run(args []string, stdout, stderr *os.File) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
 			return 1
+		}
+		if contained {
+			exe, err := os.Executable()
+			if err != nil {
+				fmt.Fprintf(stderr, "error: cannot locate marsh binary: %v\n", err)
+				return 1
+			}
+			if err := bundle.Write(exe, outPath, data); err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "built self-contained: %s\n", outPath)
+			return 0
 		}
 		if err := os.WriteFile(outPath, data, 0o644); err != nil {
 			fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)

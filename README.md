@@ -21,7 +21,7 @@ marsh run
 | `marsh new <name>` | Scaffold a new project with `marsh.toml` and `src/main.mr` |
 | `marsh run [file\|dir]` | Compile and run a file or `marsh.toml` project |
 | `marsh check <file>` | Lex, parse, and typecheck without running |
-| `marsh build [file]` | Compile to `.mrb` bytecode |
+| `marsh build [file] [--contained] [-o out]` | Compile to `.mrb` bytecode or a self-contained executable |
 | `marsh test [file\|dir] [--filter <text>] [-v] [--fail-fast]` | Run `@test` functions in `src/` and `tests/` (`*_test.mr`) |
 | `marsh fmt [-w] <file>` | Format Marsh source code (`-w` writes in place) |
 | `marsh disasm <file>` | Print compiled VM bytecode |
