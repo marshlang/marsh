@@ -293,6 +293,10 @@ type Func struct {
 	Module      string
 	Visibility  int
 	IsExtension bool
+	IsTest      bool
+	TestName    string
+	IsSkip      bool
+	SkipReason  string
 	Params      []Param
 	ReturnType  *Type
 	Body        *Block

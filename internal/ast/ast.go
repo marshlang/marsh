@@ -164,6 +164,10 @@ func (d *ClassDecl) GetSpan() token.Span { return d.Span }
 type FuncDecl struct {
 	Span       token.Span
 	Visibility Visibility
+	IsTest     bool
+	TestName   string
+	IsSkip     bool
+	SkipReason string
 	ReturnType *TypeRef
 	Name       string
 	TypeParams []string

@@ -99,8 +99,12 @@ func compile(prog *ir.Program, requireMain bool) (*bytecode.Module, error) {
 	for _, fn := range prog.FuncOrder {
 		idx := len(c.mod.Functions)
 		fi := &bytecode.FuncInfo{
-			Name:  fn.Name,
-			Arity: len(fn.Params),
+			Name:       fn.Name,
+			Arity:      len(fn.Params),
+			IsTest:     fn.IsTest,
+			TestName:   fn.TestName,
+			IsSkip:     fn.IsSkip,
+			SkipReason: fn.SkipReason,
 		}
 		c.mod.Functions = append(c.mod.Functions, fi)
 		c.mod.FuncIndex[fn.Name] = idx

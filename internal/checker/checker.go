@@ -295,6 +295,10 @@ func (c *Checker) registerFunc(d *ast.FuncDecl) {
 		Module:      mod,
 		Visibility:  int(d.Visibility),
 		IsExtension: len(d.Params) > 0 && d.Params[0].IsThis,
+		IsTest:      d.IsTest,
+		TestName:    d.TestName,
+		IsSkip:      d.IsSkip,
+		SkipReason:  d.SkipReason,
 	}
 	c.prog.Functions[irName] = fn
 	c.prog.FuncOrder = append(c.prog.FuncOrder, fn)

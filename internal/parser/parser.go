@@ -167,16 +167,38 @@ func (p *Parser) parseVisibility() (ast.Visibility, bool) {
 func (p *Parser) parseDecl() ast.Decl {
 	startSpan := p.peek().Span
 	isError := false
-	if p.match(token.AT) {
+	isTest := false
+	testName := ""
+	isSkip := false
+	skipReason := ""
+	for p.match(token.AT) {
 		attr, ok := p.expect(token.IDENT, "expected attribute name after '@'")
 		if !ok {
 			return nil
 		}
-		if attr.Literal != "error" {
+		switch attr.Literal {
+		case "error":
+			isError = true
+		case "test":
+			isTest = true
+			if p.match(token.LPAREN) {
+				if s, ok := p.expect(token.STRING, "expected string literal inside @test(...)"); ok {
+					testName = s.Literal
+				}
+				p.expect(token.RPAREN, "expected ')' after @test argument")
+			}
+		case "skip":
+			isSkip = true
+			if p.match(token.LPAREN) {
+				if s, ok := p.expect(token.STRING, "expected string literal inside @skip(...)"); ok {
+					skipReason = s.Literal
+				}
+				p.expect(token.RPAREN, "expected ')' after @skip argument")
+			}
+		default:
 			p.addError(attr.Span, "unknown attribute '@%s'", attr.Literal)
 			return nil
 		}
-		isError = true
 	}
 
 	vis, _ := p.parseVisibility()
@@ -187,6 +209,17 @@ func (p *Parser) parseDecl() ast.Decl {
 			return nil
 		}
 		return p.parseEnumDecl(startSpan, vis, true)
+	}
+
+	if isTest || isSkip {
+		fn := p.parseFuncDecl(startSpan, vis)
+		if fn != nil {
+			fn.IsTest = isTest
+			fn.TestName = testName
+			fn.IsSkip = isSkip
+			fn.SkipReason = skipReason
+		}
+		return fn
 	}
 
 	switch p.peek().Type {

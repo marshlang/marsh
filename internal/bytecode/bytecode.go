@@ -323,6 +323,10 @@ type FuncInfo struct {
 	Name       string
 	Arity      int
 	LocalCount int
+	IsTest     bool
+	TestName   string
+	IsSkip     bool
+	SkipReason string
 	Code       []Instruction
 	Constants  []Value
 }

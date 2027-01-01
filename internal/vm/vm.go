@@ -120,6 +120,9 @@ func (v *VM) RunFunc(fnIdx int) (int, error) {
 	if v.exited {
 		return v.exitCode, nil
 	}
+	if ret.Kind == bytecode.ValError {
+		return 1, fmt.Errorf("returned error: %s", ret.String())
+	}
 	if ret.Kind == bytecode.ValInt {
 		return int(ret.Int), nil
 	}
