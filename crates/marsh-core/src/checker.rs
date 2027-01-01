@@ -1189,12 +1189,54 @@ impl Checker {
         ast_params: &[ast::Param],
         sc: &mut Scope,
     ) -> Vec<Expr> {
-        let mut out: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
-        while out.len() < ast_params.len() {
-            if let Some(ref def_expr) = ast_params[out.len()].default {
+        let has_named = args.iter().any(|a| a.name.is_some());
+        if !has_named {
+            let mut out: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
+            while out.len() < ast_params.len() {
+                if let Some(ref def_expr) = ast_params[out.len()].default {
+                    out.push(self.check_expr(def_expr, sc));
+                } else {
+                    break;
+                }
+            }
+            return out;
+        }
+
+        let mut slots: Vec<Option<Expr>> = vec![None; ast_params.len()];
+        let mut seen_named = false;
+        let mut pos_idx = 0usize;
+        for a in args {
+            let val = self.check_expr(&a.value, sc);
+            if let Some(ref name) = a.name {
+                seen_named = true;
+                if let Some(pidx) = ast_params.iter().position(|p| &p.name == name) {
+                    if slots[pidx].is_some() {
+                        self.add_error(&val.span, format!("duplicate argument for parameter '{}'", name));
+                    } else {
+                        slots[pidx] = Some(val);
+                    }
+                } else {
+                    self.add_error(&val.span, format!("unknown named argument '{}'", name));
+                }
+            } else if seen_named {
+                self.add_error(&val.span, "positional argument cannot follow named argument");
+            } else if pos_idx < slots.len() {
+                slots[pos_idx] = Some(val);
+                pos_idx += 1;
+            }
+        }
+        let mut out = Vec::with_capacity(ast_params.len());
+        for (i, slot) in slots.into_iter().enumerate() {
+            if let Some(expr) = slot {
+                out.push(expr);
+            } else if let Some(ref def_expr) = ast_params[i].default {
                 out.push(self.check_expr(def_expr, sc));
             } else {
-                break;
+                out.push(Expr {
+                    span: ast_params[i].span.clone(),
+                    ty: Type::Any,
+                    kind: ExprKind::Null,
+                });
             }
         }
         out

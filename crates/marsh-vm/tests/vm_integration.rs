@@ -259,3 +259,44 @@ int main() {
     assert!(err.contains("at middle (line 7)"), "missing middle line 7: {}", err);
     assert!(err.contains("at main (line 11)"), "missing main line 11: {}", err);
 }
+
+#[test]
+fn default_and_named_parameters() {
+    let tmp = std::env::temp_dir().join("marsh_vm_default_params_test.mr");
+    let src = r#"
+use System.Console;
+
+void Log(string msg, string level = "INFO", bool newline = true) {
+    var line = $"[{level}] {msg}";
+    if newline {
+        Console.WriteLine(line);
+    } else {
+        Console.Write(line);
+    }
+}
+
+int main() {
+    Log("Started");
+    Log("Disk low", "WARN");
+    Log("Crash", newline: false);
+    Console.WriteLine("!");
+    return 0;
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+
+    let root = repo_root();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+    let mut vm = Vm::new(mod_);
+    let code = vm.run().expect("run");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8_lossy(&vm.stdout),
+        "[INFO] Started\n[WARN] Disk low\n[INFO] Crash!\n"
+    );
+}
