@@ -1,3 +1,5 @@
+use System.Text;
+
 @error
 pub enum IoError {
     NotFound,
@@ -32,6 +34,15 @@ pub class File {
 
     @native("pathJoin")
     pub static extern string Join(string a, string b);
+
+    pub static List<string>!IoError ReadAllLines(string path) {
+        var content = File.ReadAllText(path)?;
+        return Text.Lines(content);
+    }
+
+    pub static void!IoError WriteAllLines(string path, List<string> lines) {
+        File.WriteAllText(path, Text.Join(lines, "\n"))?;
+    }
 }
 
 pub class Path {
@@ -71,5 +82,28 @@ pub class Path {
             return "";
         }
         return $".{parts[parts.Len() - 1]}";
+    }
+
+    pub static string GetFileNameWithoutExtension(string path) {
+        var baseName = Path.GetFileName(path);
+        var ext = Path.GetExtension(path);
+        if ext.Len() == 0 {
+            return baseName;
+        }
+        return baseName[0..baseName.Len() - ext.Len()];
+    }
+
+    pub static string ChangeExtension(string path, string newExt) {
+        var dir = Path.GetDirectoryName(path);
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var name = $"{stem}{newExt}";
+        if dir == "." {
+            return name;
+        }
+        return Path.Combine(dir, name);
+    }
+
+    pub static bool IsAbsolute(string path) {
+        return path.StartsWith("/");
     }
 }

@@ -1,3 +1,30 @@
+pub class StringBuilder {
+    priv List<string> parts = [];
+
+    pub void Append(string s) {
+        parts.Add(s);
+    }
+
+    pub void AppendLine(string s = "") {
+        parts.Add(s);
+        parts.Add("\n");
+    }
+
+    pub void Clear() {
+        parts.Clear();
+    }
+
+    pub int Len() {
+        var total = 0;
+        foreach var p in parts {
+            total += p.Len();
+        }
+        return total;
+    }
+
+    pub string ToString() => Text.Join(parts, "");
+}
+
 pub class Text {
     pub static bool IsBlank(string s) {
         return s.Trim().Len() == 0;
@@ -18,6 +45,49 @@ pub class Text {
                 out = $"{out}{sep}";
             }
             out = $"{out}{items[i]}";
+        }
+        return out;
+    }
+
+    pub static string PadLeft(string s, int width, string pad = " ") {
+        if s.Len() >= width || pad.Len() == 0 {
+            return s;
+        }
+        var out = s;
+        while out.Len() < width {
+            out = $"{pad}{out}";
+        }
+        return out;
+    }
+
+    pub static string PadRight(string s, int width, string pad = " ") {
+        if s.Len() >= width || pad.Len() == 0 {
+            return s;
+        }
+        var out = s;
+        while out.Len() < width {
+            out = $"{out}{pad}";
+        }
+        return out;
+    }
+
+    pub static string Replace(string s, string oldSub, string newSub) {
+        if oldSub.Len() == 0 {
+            return s;
+        }
+        return Text.Join(s.Split(oldSub), newSub);
+    }
+
+    pub static List<string> Lines(string s) {
+        return Text.Replace(s, "\r\n", "\n").Split("\n");
+    }
+
+    pub static List<string> Words(string s) {
+        List<string> out = [];
+        foreach var part in s.Trim().Split(" ") {
+            if part.Len() > 0 {
+                out.Add(part);
+            }
         }
         return out;
     }

@@ -34,6 +34,16 @@ pub bool All<T>(this List<T> items, Func<T, bool> pred) {
     return true;
 }
 
+pub int Count<T>(this List<T> items, Func<T, bool> pred) {
+    var total = 0;
+    foreach var item in items {
+        if pred(item) {
+            total++;
+        }
+    }
+    return total;
+}
+
 pub R Reduce<T, R>(this List<T> items, R initial, Func<R, T, R> reducer) {
     var acc = initial;
     foreach var item in items {
@@ -54,6 +64,72 @@ pub List<T> Reverse<T>(this List<T> items) {
     List<T> out = [];
     for var i = items.Len() - 1; i >= 0; i-- {
         out.Add(items[i]);
+    }
+    return out;
+}
+
+pub List<T> Take<T>(this List<T> items, int count) {
+    List<T> out = [];
+    var limit = count;
+    if limit > items.Len() {
+        limit = items.Len();
+    }
+    for var i = 0; i < limit; i++ {
+        out.Add(items[i]);
+    }
+    return out;
+}
+
+pub List<T> Skip<T>(this List<T> items, int count) {
+    List<T> out = [];
+    var start = count;
+    if start < 0 {
+        start = 0;
+    }
+    for var i = start; i < items.Len(); i++ {
+        out.Add(items[i]);
+    }
+    return out;
+}
+
+pub T? FirstOrNull<T>(this List<T> items) {
+    if items.Len() == 0 {
+        return null;
+    }
+    return items[0];
+}
+
+pub T? LastOrNull<T>(this List<T> items) {
+    if items.Len() == 0 {
+        return null;
+    }
+    return items[items.Len() - 1];
+}
+
+pub T? Find<T>(this List<T> items, Func<T, bool> pred) {
+    foreach var item in items {
+        if pred(item) {
+            return item;
+        }
+    }
+    return null;
+}
+
+pub int FindIndex<T>(this List<T> items, Func<T, bool> pred) {
+    for var i = 0; i < items.Len(); i++ {
+        if pred(items[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+pub List<T> Distinct<T>(this List<T> items) {
+    List<T> out = [];
+    foreach var item in items {
+        if !out.Contains(item) {
+            out.Add(item);
+        }
     }
     return out;
 }
