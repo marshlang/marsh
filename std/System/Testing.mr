@@ -19,13 +19,13 @@ pub class Assert {
         }
     }
 
-    pub static void Eq(any actual, any expected, string msg = "values are not equal") {
+    pub static void Eq<T>(T actual, T expected, string msg = "values are not equal") {
         if actual != expected {
             Assert.Fail($"{msg} (got {actual}, want {expected})");
         }
     }
 
-    pub static void Neq(any actual, any expected, string msg = "values should not be equal") {
+    pub static void Neq<T>(T actual, T expected, string msg = "values should not be equal") {
         if actual == expected {
             Assert.Fail($"{msg} (got {actual})");
         }
