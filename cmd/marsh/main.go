@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marshlang/marsh/internal/aot"
 	"github.com/marshlang/marsh/internal/bytecode"
 	"github.com/marshlang/marsh/internal/checker"
 	"github.com/marshlang/marsh/internal/compiler"
@@ -24,8 +25,9 @@ const usage = `Marsh - lightweight object-oriented programming language
 Usage:
   marsh new <name>               Create a new Marsh project with marsh.toml
   marsh run [file.mr|.mrb]       Execute a project or Marsh file/bytecode
-  marsh build [file.mr] [-o out] Compile a project or file to .mrb bytecode
-  marsh test [file.mr]           Run Test* functions in a project or file
+  marsh build [file.mr] [--native|--emit-c] [-o out]
+                                 Compile to .mrb bytecode, native binary, or C99
+  marsh test [file|dir]          Run @test functions in src/ and tests/
   marsh check [file.mr]          Parse and typecheck a project or file
   marsh fmt [-w] <file.mr>       Format a Marsh source file
   marsh disasm <file.mr|.mrb>    Disassemble bytecode
@@ -93,24 +95,76 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 0
 	case "build":
 		var path, outPath string
-		if len(args) < 2 {
+		native := false
+		emitC := false
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "--native":
+				native = true
+			case "--emit-c":
+				emitC = true
+			case "-o":
+				if i+1 < len(args) {
+					i++
+					outPath = args[i]
+				}
+			default:
+				if path == "" {
+					path = args[i]
+				}
+			}
+		}
+		if path == "" {
 			cfg, err := project.Load(".")
 			if err != nil {
 				fmt.Fprintf(stderr, "%v\n", err)
 				return 1
 			}
 			path = cfg.Entry
-			outPath = cfg.Out
-		} else {
-			path = args[1]
-			outPath = strings.TrimSuffix(path, filepath.Ext(path)) + ".mrb"
-			if len(args) >= 4 && args[2] == "-o" {
-				outPath = args[3]
+			if outPath == "" {
+				outPath = cfg.Out
+			}
+		}
+		if outPath == "" {
+			base := strings.TrimSuffix(path, filepath.Ext(path))
+			if native {
+				outPath = base
+			} else if emitC {
+				outPath = base + ".c"
+			} else {
+				outPath = base + ".mrb"
 			}
 		}
 		prog, ok := frontend(path, stderr)
 		if !ok {
 			return 1
+		}
+		if dir := filepath.Dir(outPath); dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				fmt.Fprintf(stderr, "error: cannot create directory '%s': %v\n", dir, err)
+				return 1
+			}
+		}
+		if emitC {
+			cSrc, err := aot.GenerateC(prog)
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			if err := os.WriteFile(outPath, []byte(cSrc), 0o644); err != nil {
+				fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "emitted: %s\n", outPath)
+			return 0
+		}
+		if native {
+			if err := aot.BuildNative(prog, outPath); err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "built native: %s\n", outPath)
+			return 0
 		}
 		mod, err := compiler.Compile(prog)
 		if err != nil {
@@ -121,12 +175,6 @@ func run(args []string, stdout, stderr *os.File) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
 			return 1
-		}
-		if dir := filepath.Dir(outPath); dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				fmt.Fprintf(stderr, "error: cannot create directory '%s': %v\n", dir, err)
-				return 1
-			}
 		}
 		if err := os.WriteFile(outPath, data, 0o644); err != nil {
 			fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)
