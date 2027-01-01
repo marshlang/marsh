@@ -916,33 +916,37 @@ impl Vm {
             "system.security.cryptography.base64Decode" => Ok(Value::Str(crate::crypto::base64_decode(&args[0].to_string()))),
             "system.net.http.get" => {
                 let u = args[0].to_string();
-                if !u.starts_with("http://") && !u.starts_with("https://") {
-                    return Ok(Value::Error(Box::new(Value::Enum {
+                match crate::http::get(&u) {
+                    Ok(body) => Ok(Value::Str(body)),
+                    Err(crate::http::HttpErr::InvalidUrl) => Ok(Value::Error(Box::new(Value::Enum {
                         enum_name: "HttpError".to_string(),
                         variant: "InvalidUrl".to_string(),
                         ordinal: 0,
-                    })));
+                    }))),
+                    Err(crate::http::HttpErr::RequestFailed) => Ok(Value::Error(Box::new(Value::Enum {
+                        enum_name: "HttpError".to_string(),
+                        variant: "RequestFailed".to_string(),
+                        ordinal: 1,
+                    }))),
                 }
-                Ok(Value::Error(Box::new(Value::Enum {
-                    enum_name: "HttpError".to_string(),
-                    variant: "RequestFailed".to_string(),
-                    ordinal: 1,
-                })))
             }
             "system.net.http.post" => {
                 let u = args[0].to_string();
-                if !u.starts_with("http://") && !u.starts_with("https://") {
-                    return Ok(Value::Error(Box::new(Value::Enum {
+                let ct = args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let body = args.get(2).map(|v| v.to_string()).unwrap_or_default();
+                match crate::http::post(&u, &ct, &body) {
+                    Ok(resp) => Ok(Value::Str(resp)),
+                    Err(crate::http::HttpErr::InvalidUrl) => Ok(Value::Error(Box::new(Value::Enum {
                         enum_name: "HttpError".to_string(),
                         variant: "InvalidUrl".to_string(),
                         ordinal: 0,
-                    })));
+                    }))),
+                    Err(crate::http::HttpErr::RequestFailed) => Ok(Value::Error(Box::new(Value::Enum {
+                        enum_name: "HttpError".to_string(),
+                        variant: "RequestFailed".to_string(),
+                        ordinal: 1,
+                    }))),
                 }
-                Ok(Value::Error(Box::new(Value::Enum {
-                    enum_name: "HttpError".to_string(),
-                    variant: "RequestFailed".to_string(),
-                    ordinal: 1,
-                })))
             }
             "system.console.readLine" => {
                 let mut line = String::new();

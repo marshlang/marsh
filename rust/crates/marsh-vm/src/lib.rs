@@ -3,6 +3,7 @@ pub mod bytecode;
 pub mod codec;
 pub mod compiler;
 pub mod crypto;
+pub mod http;
 pub mod regex_mod;
 pub mod vm;
 

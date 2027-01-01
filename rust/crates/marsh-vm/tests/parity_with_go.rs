@@ -137,3 +137,67 @@ fn mrb_codec_and_bundle_round_trip() {
     let _ = std::fs::remove_file(&runner);
     let _ = std::fs::remove_file(&out);
 }
+
+#[test]
+fn http_get_and_post_round_trip() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).expect("read");
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp_body = if req.starts_with("POST ") {
+                req.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+            } else {
+                "hello-marsh".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            stream.write_all(resp.as_bytes()).expect("write");
+        }
+    });
+
+    let tmp = std::env::temp_dir().join("marsh_rust_http_test.mr");
+    let src = format!(
+        r#"
+use System.Console;
+use System.Net.Http;
+
+int main() {{
+    var a = HttpClient.Get("http://127.0.0.1:{}/hi") or err {{
+        Console.WriteLine($"get-err={{err}}");
+        return 1;
+    }};
+    var b = HttpClient.Post("http://127.0.0.1:{}/echo", "text/plain", "ping-pong") or err {{
+        Console.WriteLine($"post-err={{err}}");
+        return 1;
+    }};
+    Console.WriteLine($"{{a}}|{{b}}");
+    return 0;
+}}
+"#,
+        port, port
+    );
+    std::fs::write(&tmp, src).unwrap();
+
+    let root = repo_root();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+    let mut vm = Vm::new(mod_);
+    let code = vm.run().expect("run");
+    let _ = std::fs::remove_file(&tmp);
+    server.join().expect("server thread");
+
+    assert_eq!(code, 0);
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), "hello-marsh|ping-pong\n");
+}
