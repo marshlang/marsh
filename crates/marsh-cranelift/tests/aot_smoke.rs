@@ -182,3 +182,28 @@ fn compiles_and_runs_checkout_example_natively() {
         "Order reserved. Left: 5\nRemaining=5, Fallback=0\n"
     );
 }
+
+#[test]
+fn compiles_and_runs_task_manager_example_natively() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tmp_bin = std::env::temp_dir().join("marsh_aot_real_task_manager_bin");
+    let loaded = load_file(&root.join("examples/task_manager.mr"), Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+
+    build_executable(&prog, &tmp_bin).expect("build native task_manager.mr");
+    let out = Command::new(&tmp_bin).output().expect("run native task_manager.mr");
+    let _ = std::fs::remove_file(&tmp_bin);
+
+    assert!(out.status.success(), "native exit code: {:?}", out.status);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+Validation ok: empty title rejected
+Validation ok: double-complete rejected
+[x] #1 (Priority.High) Write lexer
+[ ] #2 (Priority.Medium) Design GC
+Done: 1/2
+"
+    );
+}

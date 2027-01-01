@@ -275,6 +275,93 @@ int64_t marsh_rt_str_eq(int64_t a_ptr, int64_t b_ptr) {
     return strcmp(a, b) == 0 ? 1 : 0;
 }
 
+int64_t marsh_rt_str_len(int64_t s_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    return (int64_t)strlen(s);
+}
+
+int64_t marsh_rt_str_get(int64_t s_ptr, int64_t idx) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    int64_t len = (int64_t)strlen(s);
+    if (idx < 0) idx += len;
+    if (idx < 0 || idx >= len) return 0;
+    return (int64_t)(unsigned char)s[idx];
+}
+
+int64_t marsh_rt_str_slice(int64_t s_ptr, int64_t start, int64_t end) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    int64_t len = (int64_t)strlen(s);
+    if (start < 0) start += len;
+    if (end < 0) end += len;
+    if (start < 0) start = 0;
+    if (end > len) end = len;
+    if (end < start) end = start;
+    int64_t n = end - start;
+    char* out = (char*)malloc((size_t)n + 1);
+    memcpy(out, s + start, (size_t)n);
+    out[n] = '\0';
+    return (int64_t)(intptr_t)out;
+}
+
+int64_t marsh_rt_str_trim(int64_t s_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    size_t start = 0;
+    size_t end = strlen(s);
+    while (start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r')) start++;
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\n' || s[end - 1] == '\r')) end--;
+    size_t n = end - start;
+    char* out = (char*)malloc(n + 1);
+    memcpy(out, s + start, n);
+    out[n] = '\0';
+    return (int64_t)(intptr_t)out;
+}
+
+int64_t marsh_rt_str_upper(int64_t s_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    size_t n = strlen(s);
+    char* out = (char*)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        out[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    out[n] = '\0';
+    return (int64_t)(intptr_t)out;
+}
+
+int64_t marsh_rt_str_lower(int64_t s_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    size_t n = strlen(s);
+    char* out = (char*)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        out[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    out[n] = '\0';
+    return (int64_t)(intptr_t)out;
+}
+
+int64_t marsh_rt_str_contains(int64_t s_ptr, int64_t sub_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    const char* sub = sub_ptr ? (const char*)(intptr_t)sub_ptr : "";
+    return strstr(s, sub) != NULL ? 1 : 0;
+}
+
+int64_t marsh_rt_str_starts_with(int64_t s_ptr, int64_t pfx_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    const char* pfx = pfx_ptr ? (const char*)(intptr_t)pfx_ptr : "";
+    size_t lp = strlen(pfx);
+    return strncmp(s, pfx, lp) == 0 ? 1 : 0;
+}
+
+int64_t marsh_rt_str_ends_with(int64_t s_ptr, int64_t sfx_ptr) {
+    const char* s = s_ptr ? (const char*)(intptr_t)s_ptr : "";
+    const char* sfx = sfx_ptr ? (const char*)(intptr_t)sfx_ptr : "";
+    size_t ls = strlen(s);
+    size_t lf = strlen(sfx);
+    if (lf > ls) return 0;
+    return strcmp(s + (ls - lf), sfx) == 0 ? 1 : 0;
+}
+
 int64_t marsh_rt_int_to_str(int64_t v) {
     char* buf = (char*)malloc(32);
     snprintf(buf, 32, "%lld", (long long)v);
@@ -318,6 +405,15 @@ struct RtFuncs {
     get_type_id: FuncId,
     str_concat: FuncId,
     str_eq: FuncId,
+    str_len: FuncId,
+    str_get: FuncId,
+    str_slice: FuncId,
+    str_trim: FuncId,
+    str_upper: FuncId,
+    str_lower: FuncId,
+    str_contains: FuncId,
+    str_starts_with: FuncId,
+    str_ends_with: FuncId,
     int_to_str: FuncId,
     bool_to_str: FuncId,
     float_to_str: FuncId,
@@ -387,6 +483,15 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         get_type_id: declare_rt(&mut module, "marsh_rt_get_type_id", &[types::I64], Some(types::I64))?,
         str_concat: declare_rt(&mut module, "marsh_rt_str_concat", &[types::I64, types::I64], Some(types::I64))?,
         str_eq: declare_rt(&mut module, "marsh_rt_str_eq", &[types::I64, types::I64], Some(types::I64))?,
+        str_len: declare_rt(&mut module, "marsh_rt_str_len", &[types::I64], Some(types::I64))?,
+        str_get: declare_rt(&mut module, "marsh_rt_str_get", &[types::I64, types::I64], Some(types::I64))?,
+        str_slice: declare_rt(&mut module, "marsh_rt_str_slice", &[types::I64, types::I64, types::I64], Some(types::I64))?,
+        str_trim: declare_rt(&mut module, "marsh_rt_str_trim", &[types::I64], Some(types::I64))?,
+        str_upper: declare_rt(&mut module, "marsh_rt_str_upper", &[types::I64], Some(types::I64))?,
+        str_lower: declare_rt(&mut module, "marsh_rt_str_lower", &[types::I64], Some(types::I64))?,
+        str_contains: declare_rt(&mut module, "marsh_rt_str_contains", &[types::I64, types::I64], Some(types::I64))?,
+        str_starts_with: declare_rt(&mut module, "marsh_rt_str_starts_with", &[types::I64, types::I64], Some(types::I64))?,
+        str_ends_with: declare_rt(&mut module, "marsh_rt_str_ends_with", &[types::I64, types::I64], Some(types::I64))?,
         int_to_str: declare_rt(&mut module, "marsh_rt_int_to_str", &[types::I64], Some(types::I64))?,
         bool_to_str: declare_rt(&mut module, "marsh_rt_bool_to_str", &[types::I64], Some(types::I64))?,
         float_to_str: declare_rt(&mut module, "marsh_rt_float_to_str", &[types::F64], Some(types::I64))?,
@@ -455,10 +560,19 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         );
     }
 
+    let mut enums = HashMap::new();
+    for (ename, edef) in &prog.enums {
+        let mut pairs: Vec<(&String, &usize)> = edef.variants.iter().collect();
+        pairs.sort_by_key(|(_, ord)| **ord);
+        let names: Vec<String> = pairs.into_iter().map(|(n, _)| format!("{}.{}", ename, n)).collect();
+        enums.insert(ename.clone(), names);
+    }
+
     let mut compiler = AotCompiler {
         module: &mut module,
         funcs: HashMap::new(),
         layouts,
+        enums,
         strings: HashMap::new(),
         rt,
         cur_class: None,
@@ -667,6 +781,7 @@ struct AotCompiler<'a> {
     module: &'a mut ObjectModule,
     funcs: HashMap<String, FuncId>,
     layouts: HashMap<String, ClassLayout>,
+    enums: HashMap<String, Vec<String>>,
     strings: HashMap<String, DataId>,
     rt: RtFuncs,
     cur_class: Option<String>,
@@ -723,6 +838,37 @@ impl<'a> AotCompiler<'a> {
                 let f = self.module.declare_func_in_func(self.rt.float_to_str, b.func);
                 let call = b.ins().call(f, &[val]);
                 b.inst_results(call)[0]
+            }
+            Type::Enum(en) => {
+                if let Some(labels) = self.enums.get(en).cloned() {
+                    let merge_bb = b.create_block();
+                    b.append_block_param(merge_bb, types::I64);
+                    for (ord, label) in labels.iter().enumerate() {
+                        let hit_bb = b.create_block();
+                        let next_bb = b.create_block();
+                        let eq = b.ins().icmp_imm_s(IntCC::Equal, val, ord as i64);
+                        b.ins().brif(eq, hit_bb, &[], next_bb, &[]);
+                        b.switch_to_block(hit_bb);
+                        b.seal_block(hit_bb);
+                        let id = self.intern_string(label).unwrap();
+                        let gv = self.module.declare_data_in_func(id, b.func);
+                        let sp = b.ins().symbol_value(types::I64, gv);
+                        b.ins().jump(merge_bb, &[sp.into()]);
+                        b.switch_to_block(next_bb);
+                        b.seal_block(next_bb);
+                    }
+                    let f = self.module.declare_func_in_func(self.rt.int_to_str, b.func);
+                    let call = b.ins().call(f, &[val]);
+                    let fb = b.inst_results(call)[0];
+                    b.ins().jump(merge_bb, &[fb.into()]);
+                    b.switch_to_block(merge_bb);
+                    b.seal_block(merge_bb);
+                    b.block_params(merge_bb)[0]
+                } else {
+                    let f = self.module.declare_func_in_func(self.rt.int_to_str, b.func);
+                    let call = b.ins().call(f, &[val]);
+                    b.inst_results(call)[0]
+                }
             }
             _ => {
                 let f = self.module.declare_func_in_func(self.rt.int_to_str, b.func);
@@ -863,19 +1009,32 @@ impl<'a> AotCompiler<'a> {
                     Ok(false)
                 }
                 ExprKind::Index { object, index } => {
-                    let list_ptr = self.compile_expr(b, vars, object, ret_ty)?;
+                    let container_ptr = self.compile_expr(b, vars, object, ret_ty)?;
                     let idx_v = self.compile_expr(b, vars, index, ret_ty)?;
                     let rhs = self.compile_expr(b, vars, value, ret_ty)?;
-                    let new_val = if *op == TokenKind::Assign {
-                        rhs
+                    if matches!(object.ty, Type::Map(_, _)) {
+                        let new_val = if *op == TokenKind::Assign {
+                            rhs
+                        } else {
+                            let mg = self.module.declare_func_in_func(self.rt.map_get, b.func);
+                            let call = b.ins().call(mg, &[container_ptr, idx_v]);
+                            let lhs = b.inst_results(call)[0];
+                            emit_binary(b, assign_to_bin(*op), lhs, rhs, types::I64)
+                        };
+                        let ms = self.module.declare_func_in_func(self.rt.map_set, b.func);
+                        b.ins().call(ms, &[container_ptr, idx_v, new_val]);
                     } else {
-                        let lg = self.module.declare_func_in_func(self.rt.list_get, b.func);
-                        let call = b.ins().call(lg, &[list_ptr, idx_v]);
-                        let lhs = b.inst_results(call)[0];
-                        emit_binary(b, assign_to_bin(*op), lhs, rhs, types::I64)
-                    };
-                    let ls = self.module.declare_func_in_func(self.rt.list_set, b.func);
-                    b.ins().call(ls, &[list_ptr, idx_v, new_val]);
+                        let new_val = if *op == TokenKind::Assign {
+                            rhs
+                        } else {
+                            let lg = self.module.declare_func_in_func(self.rt.list_get, b.func);
+                            let call = b.ins().call(lg, &[container_ptr, idx_v]);
+                            let lhs = b.inst_results(call)[0];
+                            emit_binary(b, assign_to_bin(*op), lhs, rhs, types::I64)
+                        };
+                        let ls = self.module.declare_func_in_func(self.rt.list_set, b.func);
+                        b.ins().call(ls, &[container_ptr, idx_v, new_val]);
+                    }
                     Ok(false)
                 }
                 _ => Err("AOT Phase 2: unsupported assignment target".to_string()),
@@ -1139,8 +1298,31 @@ impl<'a> AotCompiler<'a> {
             ExprKind::Index { object, index } => {
                 let ptr = self.compile_expr(b, vars, object, ret_ty)?;
                 let idx_v = self.compile_expr(b, vars, index, ret_ty)?;
-                let gf = self.module.declare_func_in_func(self.rt.list_get, b.func);
+                let fn_id = match object.ty {
+                    Type::String => self.rt.str_get,
+                    Type::Map(_, _) => self.rt.map_get,
+                    _ => self.rt.list_get,
+                };
+                let gf = self.module.declare_func_in_func(fn_id, b.func);
                 let call = b.ins().call(gf, &[ptr, idx_v]);
+                Ok(b.inst_results(call)[0])
+            }
+            ExprKind::Slice { object, start, end } => {
+                let ptr = self.compile_expr(b, vars, object, ret_ty)?;
+                let s_val = if let Some(ref s) = start {
+                    self.compile_expr(b, vars, s, ret_ty)?
+                } else {
+                    b.ins().iconst(types::I64, 0)
+                };
+                let e_val = if let Some(ref e) = end {
+                    self.compile_expr(b, vars, e, ret_ty)?
+                } else {
+                    let lf = self.module.declare_func_in_func(self.rt.str_len, b.func);
+                    let lc = b.ins().call(lf, &[ptr]);
+                    b.inst_results(lc)[0]
+                };
+                let sf = self.module.declare_func_in_func(self.rt.str_slice, b.func);
+                let call = b.ins().call(sf, &[ptr, s_val, e_val]);
                 Ok(b.inst_results(call)[0])
             }
             ExprKind::Match { subject, arms } => {
@@ -1554,13 +1736,64 @@ impl<'a> AotCompiler<'a> {
                         b.ins().call(pf, &[ptr, val]);
                         return Ok(b.ins().iconst(types::I64, 0));
                     }
-                    if fname == "__list_Len" || fname == "system.convert.len" {
+                    if fname == "__str_Len" {
                         let ptr = if let Some(ref recv) = receiver {
                             self.compile_expr(b, vars, recv, ret_ty)?
                         } else {
                             self.compile_expr(b, vars, &args[0], ret_ty)?
                         };
-                        let lf = self.module.declare_func_in_func(self.rt.list_len, b.func);
+                        let f = self.module.declare_func_in_func(self.rt.str_len, b.func);
+                        let call = b.ins().call(f, &[ptr]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
+                    if fname == "__str_Trim" || fname == "__str_ToUpper" || fname == "__str_ToLower" {
+                        let ptr = if let Some(ref recv) = receiver {
+                            self.compile_expr(b, vars, recv, ret_ty)?
+                        } else {
+                            self.compile_expr(b, vars, &args[0], ret_ty)?
+                        };
+                        let fn_id = match fname {
+                            "__str_Trim" => self.rt.str_trim,
+                            "__str_ToUpper" => self.rt.str_upper,
+                            _ => self.rt.str_lower,
+                        };
+                        let f = self.module.declare_func_in_func(fn_id, b.func);
+                        let call = b.ins().call(f, &[ptr]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
+                    if fname == "__str_Contains" || fname == "__str_StartsWith" || fname == "__str_EndsWith" {
+                        let (ptr, sub) = if let Some(ref recv) = receiver {
+                            (
+                                self.compile_expr(b, vars, recv, ret_ty)?,
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                            )
+                        } else {
+                            (
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                                self.compile_expr(b, vars, &args[1], ret_ty)?,
+                            )
+                        };
+                        let fn_id = match fname {
+                            "__str_Contains" => self.rt.str_contains,
+                            "__str_StartsWith" => self.rt.str_starts_with,
+                            _ => self.rt.str_ends_with,
+                        };
+                        let f = self.module.declare_func_in_func(fn_id, b.func);
+                        let call = b.ins().call(f, &[ptr, sub]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
+                    if fname == "__list_Len" || fname == "system.convert.len" {
+                        let (ptr, ty_ref) = if let Some(ref recv) = receiver {
+                            (self.compile_expr(b, vars, recv, ret_ty)?, &recv.ty)
+                        } else {
+                            (self.compile_expr(b, vars, &args[0], ret_ty)?, &args[0].ty)
+                        };
+                        let fn_id = match ty_ref {
+                            Type::String => self.rt.str_len,
+                            Type::Map(_, _) => self.rt.map_len,
+                            _ => self.rt.list_len,
+                        };
+                        let lf = self.module.declare_func_in_func(fn_id, b.func);
                         let call = b.ins().call(lf, &[ptr]);
                         return Ok(b.inst_results(call)[0]);
                     }
