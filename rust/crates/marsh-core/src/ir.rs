@@ -301,10 +301,23 @@ pub enum ExprKind {
     Call {
         func_name: Option<String>,
         is_native: bool,
+        indirect: bool,
+        callee: Option<Box<Expr>>,
         receiver: Option<Box<Expr>>,
         method: Option<String>,
         safe: bool,
         args: Vec<Expr>,
+    },
+    Lambda {
+        params: Vec<Param>,
+        captures: Vec<String>,
+        expr: Option<Box<Expr>>,
+        body: Option<Block>,
+    },
+    Spawn {
+        captures: Vec<String>,
+        expr: Option<Box<Expr>>,
+        body: Option<Block>,
     },
     New {
         class_name: String,

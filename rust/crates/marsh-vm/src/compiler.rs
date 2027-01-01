@@ -133,6 +133,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                     },
                 );
                 c.compile_block(&mut fi, body)?;
+                c.emit_defers(&mut fi)?;
                 fi.emit(OpCode::Null, 0, 0);
                 fi.emit(OpCode::Return, 0, 0);
                 fi.local_count = c.next_local;
@@ -164,6 +165,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
             },
         );
         c.compile_block(&mut fi, &fn_def.body)?;
+        c.emit_defers(&mut fi)?;
         fi.emit(OpCode::Null, 0, 0);
         fi.emit(OpCode::Return, 0, 0);
         fi.local_count = c.next_local;
@@ -179,6 +181,7 @@ struct FnCompiler<'a> {
     next_local: usize,
     in_method: bool,
     tmp_id: usize,
+    defers: Vec<Stmt>,
 }
 
 impl<'a> FnCompiler<'a> {
@@ -189,7 +192,17 @@ impl<'a> FnCompiler<'a> {
             next_local: 0,
             in_method,
             tmp_id: 0,
+            defers: Vec::new(),
         }
+    }
+
+    fn emit_defers(&mut self, fi: &mut FuncInfo) -> Result<(), String> {
+        let saved = std::mem::take(&mut self.defers);
+        for st in saved.iter().rev() {
+            self.compile_stmt(fi, st)?;
+        }
+        self.defers = saved;
+        Ok(())
     }
 
     fn add_local(&mut self, name: &str) -> usize {
@@ -216,7 +229,25 @@ impl<'a> FnCompiler<'a> {
     fn compile_stmt(&mut self, fi: &mut FuncInfo, st: &Stmt) -> Result<(), String> {
         match st {
             Stmt::Block(b) => self.compile_block(fi, b),
-            Stmt::VarDecl { name, init, .. } => {
+            Stmt::VarDecl { name, names, init, .. } => {
+                if !names.is_empty() {
+                    if let Some(ref e) = init {
+                        self.compile_expr(fi, e)?;
+                    } else {
+                        fi.emit(OpCode::Null, 0, 0);
+                    }
+                    let tup_slot = self.fresh_temp();
+                    fi.emit(OpCode::StoreLocal, tup_slot, 0);
+                    for (i, n) in names.iter().enumerate() {
+                        fi.emit(OpCode::LoadLocal, tup_slot, 0);
+                        let ic = fi.add_const(Value::Int(i as i64));
+                        fi.emit(OpCode::Const, ic, 0);
+                        fi.emit(OpCode::GetIndex, 0, 0);
+                        let slot = self.add_local(n);
+                        fi.emit(OpCode::StoreLocal, slot, 0);
+                    }
+                    return Ok(());
+                }
                 if let Some(ref e) = init {
                     self.compile_expr(fi, e)?;
                 } else {
@@ -354,16 +385,32 @@ impl<'a> FnCompiler<'a> {
                 } else {
                     fi.emit(OpCode::Null, 0, 0);
                 }
+                if !self.defers.is_empty() {
+                    let ret_slot = self.fresh_temp();
+                    fi.emit(OpCode::StoreLocal, ret_slot, 0);
+                    self.emit_defers(fi)?;
+                    fi.emit(OpCode::LoadLocal, ret_slot, 0);
+                }
                 fi.emit(OpCode::Return, 0, 0);
                 Ok(())
             }
             Stmt::Fail(v) => {
                 self.compile_expr(fi, v)?;
                 fi.emit(OpCode::MakeErr, 0, 0);
+                if !self.defers.is_empty() {
+                    let ret_slot = self.fresh_temp();
+                    fi.emit(OpCode::StoreLocal, ret_slot, 0);
+                    self.emit_defers(fi)?;
+                    fi.emit(OpCode::LoadLocal, ret_slot, 0);
+                }
                 fi.emit(OpCode::Return, 0, 0);
                 Ok(())
             }
-            Stmt::Break | Stmt::Continue | Stmt::Defer(_) => Ok(()),
+            Stmt::Defer(inner) => {
+                self.defers.push((**inner).clone());
+                Ok(())
+            }
+            Stmt::Break | Stmt::Continue => Ok(()),
         }
     }
 
@@ -521,6 +568,69 @@ impl<'a> FnCompiler<'a> {
                 }
                 fi.emit(OpCode::NewMap, entries.len(), 0);
             }
+            ExprKind::Tuple(elems) => {
+                for e in elems {
+                    self.compile_expr(fi, e)?;
+                }
+                fi.emit(OpCode::NewTuple, elems.len(), 0);
+            }
+            ExprKind::Slice { object, start, end } => {
+                self.compile_expr(fi, object)?;
+                if let Some(ref s) = start {
+                    self.compile_expr(fi, s)?;
+                } else {
+                    fi.emit(OpCode::Null, 0, 0);
+                }
+                if let Some(ref e) = end {
+                    self.compile_expr(fi, e)?;
+                } else {
+                    fi.emit(OpCode::Null, 0, 0);
+                }
+                fi.emit(OpCode::Slice, 0, 0);
+            }
+            ExprKind::Match { subject, arms } => {
+                self.compile_expr(fi, subject)?;
+                let subj_slot = self.fresh_temp();
+                fi.emit(OpCode::StoreLocal, subj_slot, 0);
+                let mut end_jumps = Vec::new();
+                for arm in arms {
+                    let mut next_arm_jumps = Vec::new();
+                    if !arm.is_wildcard {
+                        let mut hit_jumps = Vec::new();
+                        for pat in &arm.patterns {
+                            fi.emit(OpCode::LoadLocal, subj_slot, 0);
+                            self.compile_expr(fi, pat)?;
+                            fi.emit(OpCode::Eq, 0, 0);
+                            hit_jumps.push(fi.emit(OpCode::JumpIfTrue, 0, 0));
+                        }
+                        next_arm_jumps.push(fi.emit(OpCode::Jump, 0, 0));
+                        let arm_body = fi.code.len();
+                        for hj in hit_jumps {
+                            fi.patch(hj, arm_body);
+                        }
+                    }
+                    if let Some(ref g) = arm.guard {
+                        self.compile_expr(fi, g)?;
+                        next_arm_jumps.push(fi.emit(OpCode::JumpIfFalse, 0, 0));
+                    }
+                    if let Some(ref e) = arm.expr {
+                        self.compile_expr(fi, e)?;
+                    } else if let Some(ref b) = arm.block {
+                        self.compile_block(fi, b)?;
+                        fi.emit(OpCode::Null, 0, 0);
+                    }
+                    end_jumps.push(fi.emit(OpCode::Jump, 0, 0));
+                    let after = fi.code.len();
+                    for nj in next_arm_jumps {
+                        fi.patch(nj, after);
+                    }
+                }
+                fi.emit(OpCode::Null, 0, 0);
+                let done = fi.code.len();
+                for ej in end_jumps {
+                    fi.patch(ej, done);
+                }
+            }
             ExprKind::Unary { op, expr } => {
                 self.compile_expr(fi, expr)?;
                 match op {
@@ -552,7 +662,13 @@ impl<'a> FnCompiler<'a> {
             }
             ExprKind::Binary { left, op, right } => {
                 if *op == TokenKind::And {
+                    if *op == TokenKind::Coalesce {
                     self.compile_expr(fi, left)?;
+                    self.compile_expr(fi, right)?;
+                    fi.emit(OpCode::Coalesce, 0, 0);
+                    return Ok(());
+                }
+                self.compile_expr(fi, left)?;
                     let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
                     self.compile_expr(fi, right)?;
                     let je = fi.emit(OpCode::Jump, 0, 0);
@@ -562,13 +678,25 @@ impl<'a> FnCompiler<'a> {
                     return Ok(());
                 }
                 if *op == TokenKind::OrOp {
+                    if *op == TokenKind::Coalesce {
                     self.compile_expr(fi, left)?;
+                    self.compile_expr(fi, right)?;
+                    fi.emit(OpCode::Coalesce, 0, 0);
+                    return Ok(());
+                }
+                self.compile_expr(fi, left)?;
                     let jt = fi.emit(OpCode::JumpIfTrue, 0, 0);
                     self.compile_expr(fi, right)?;
                     let je = fi.emit(OpCode::Jump, 0, 0);
                     fi.patch(jt, fi.code.len());
                     fi.emit(OpCode::True, 0, 0);
                     fi.patch(je, fi.code.len());
+                    return Ok(());
+                }
+                if *op == TokenKind::Coalesce {
+                    self.compile_expr(fi, left)?;
+                    self.compile_expr(fi, right)?;
+                    fi.emit(OpCode::Coalesce, 0, 0);
                     return Ok(());
                 }
                 self.compile_expr(fi, left)?;

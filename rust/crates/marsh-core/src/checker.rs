@@ -910,6 +910,96 @@ impl Checker {
                     },
                 }
             }
+            ast::Expr::Match { subject, arms, .. } => {
+                let subj = self.check_expr(subject, sc);
+                let mut ir_arms = Vec::new();
+                let mut res_ty = Type::Void;
+                for arm in arms {
+                    let pats: Vec<Expr> = arm.patterns.iter().map(|p| self.check_expr(p, sc)).collect();
+                    let guard = arm.guard.as_ref().map(|g| self.check_expr(g, sc));
+                    let expr = arm.expr.as_ref().map(|e| self.check_expr(e, sc));
+                    if let Some(ref e) = expr {
+                        if matches!(res_ty, Type::Void) {
+                            res_ty = e.ty.clone();
+                        }
+                    }
+                    let block = arm.block.as_ref().map(|b| self.check_block(b, sc));
+                    ir_arms.push(MatchArm {
+                        is_wildcard: arm.is_wildcard,
+                        patterns: pats,
+                        guard,
+                        expr,
+                        block,
+                    });
+                }
+                Expr {
+                    span: sp,
+                    ty: res_ty,
+                    kind: ExprKind::Match {
+                        subject: Box::new(subj),
+                        arms: ir_arms,
+                    },
+                }
+            }
+            ast::Expr::Lambda { params, expr, body, .. } => {
+                let mut lsc = Scope::child(std::mem::replace(sc, Scope::new()));
+                let mut ir_params = Vec::new();
+                for p in params {
+                    let ty = if p.ty.name.is_empty() && p.ty.tuple_args.is_empty() {
+                        Type::Any
+                    } else {
+                        self.resolve_type(&p.ty)
+                    };
+                    lsc.define(p.name.clone(), ty.clone());
+                    ir_params.push(Param { name: p.name.clone(), ty, is_this: false });
+                }
+                let (ir_expr, ir_body, ret_ty) = if let Some(ref e) = expr {
+                    let checked = self.check_expr(e, &mut lsc);
+                    let rt = checked.ty.clone();
+                    (Some(Box::new(checked)), None, rt)
+                } else if let Some(ref b) = body {
+                    let checked = self.check_block(b, &mut lsc);
+                    (None, Some(checked), Type::Void)
+                } else {
+                    (None, None, Type::Void)
+                };
+                *sc = lsc.into_parent();
+                let fn_ty = Type::Func {
+                    params: ir_params.iter().map(|p| p.ty.clone()).collect(),
+                    ret: Box::new(ret_ty),
+                };
+                Expr {
+                    span: sp,
+                    ty: fn_ty,
+                    kind: ExprKind::Lambda {
+                        params: ir_params,
+                        captures: Vec::new(),
+                        expr: ir_expr,
+                        body: ir_body,
+                    },
+                }
+            }
+            ast::Expr::Spawn { expr, body, .. } => {
+                let (ir_expr, ir_body, elem_ty) = if let Some(ref e) = expr {
+                    let checked = self.check_expr(e, sc);
+                    let et = checked.ty.clone();
+                    (Some(Box::new(checked)), None, et)
+                } else if let Some(ref b) = body {
+                    let checked = self.check_block(b, sc);
+                    (None, Some(checked), Type::Void)
+                } else {
+                    (None, None, Type::Void)
+                };
+                Expr {
+                    span: sp,
+                    ty: Type::Task(Box::new(elem_ty)),
+                    kind: ExprKind::Spawn {
+                        captures: Vec::new(),
+                        expr: ir_expr,
+                        body: ir_body,
+                    },
+                }
+            }
             _ => Expr { span: sp, ty: Type::Any, kind: ExprKind::Null },
         }
     }
@@ -917,8 +1007,32 @@ impl Checker {
     fn check_call(&mut self, sp: Span, callee: &ast::Expr, args: &[ast::CallArg], sc: &mut Scope) -> Expr {
         let checked_args: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
 
-        // Top-level function call.
+        // Top-level function call or local Func<...> variable call.
         if let ast::Expr::Ident { name, .. } = callee {
+            if let Some(var_ty) = sc.lookup(name).cloned() {
+                let ret_ty = match var_ty {
+                    Type::Func { ret, .. } => (*ret).clone(),
+                    _ => Type::Any,
+                };
+                return Expr {
+                    span: sp.clone(),
+                    ty: ret_ty,
+                    kind: ExprKind::Call {
+                        func_name: None,
+                        is_native: false,
+                        indirect: true,
+                        callee: Some(Box::new(Expr {
+                            span: sp,
+                            ty: sc.lookup(name).cloned().unwrap_or(Type::Any),
+                            kind: ExprKind::VarRef(name.clone()),
+                        })),
+                        receiver: None,
+                        method: None,
+                        safe: false,
+                        args: checked_args,
+                    },
+                };
+            }
             if let Some(fn_def) = self.prog.functions.get(name) {
                 return Expr {
                     span: sp,
@@ -926,6 +1040,8 @@ impl Checker {
                     kind: ExprKind::Call {
                         func_name: Some(name.clone()),
                         is_native: false,
+                        indirect: false,
+                        callee: None,
                         receiver: None,
                         method: None,
                         safe: false,
@@ -941,6 +1057,8 @@ impl Checker {
                         kind: ExprKind::Call {
                             func_name: if m.is_extern { m.native_name } else { Some(format!("{}.{}", m.owner, m.name)) },
                             is_native: m.is_extern,
+                            indirect: false,
+                            callee: None,
                             receiver: None,
                             method: Some(m.name),
                             safe: false,
@@ -956,6 +1074,8 @@ impl Checker {
                 kind: ExprKind::Call {
                     func_name: Some(name.clone()),
                     is_native: false,
+                    indirect: false,
+                    callee: None,
                     receiver: None,
                     method: None,
                     safe: false,
@@ -980,6 +1100,8 @@ impl Checker {
                                         Some(format!("{}.{}", m.owner, m.name))
                                     },
                                     is_native: m.is_extern,
+                                    indirect: false,
+                                    callee: None,
                                     receiver: None,
                                     method: Some(m.name),
                                     safe: false,
@@ -1041,6 +1163,8 @@ impl Checker {
                 kind: ExprKind::Call {
                     func_name: fn_name,
                     is_native,
+                    indirect: false,
+                    callee: None,
                     receiver: Some(Box::new(obj)),
                     method: Some(name.clone()),
                     safe: *safe,
@@ -1055,6 +1179,8 @@ impl Checker {
             kind: ExprKind::Call {
                 func_name: None,
                 is_native: false,
+                indirect: false,
+                callee: None,
                 receiver: None,
                 method: None,
                 safe: false,

@@ -188,6 +188,57 @@ impl Vm {
                     }
                     self.stack.push(Value::Map(Rc::new(RefCell::new(m))));
                 }
+                OpCode::NewTuple => {
+                    let n = inst.a;
+                    let mut items = vec![Value::Null; n];
+                    for i in (0..n).rev() {
+                        items[i] = self.pop()?;
+                    }
+                    self.stack.push(Value::Tuple(items));
+                }
+                OpCode::Coalesce => {
+                    let fb = self.pop()?;
+                    let lhs = self.pop()?;
+                    if matches!(lhs, Value::Null) {
+                        self.stack.push(fb);
+                    } else {
+                        self.stack.push(lhs);
+                    }
+                }
+                OpCode::Slice => {
+                    let end_v = self.pop()?;
+                    let start_v = self.pop()?;
+                    let obj = self.pop()?;
+                    let clamp = |len: usize, v: &Value, default: usize| -> usize {
+                        match v {
+                            Value::Int(i) => {
+                                let mut idx = *i;
+                                if idx < 0 {
+                                    idx += len as i64;
+                                }
+                                idx.clamp(0, len as i64) as usize
+                            }
+                            _ => default,
+                        }
+                    };
+                    match obj {
+                        Value::List(items) => {
+                            let b = items.borrow();
+                            let s = clamp(b.len(), &start_v, 0);
+                            let e = clamp(b.len(), &end_v, b.len());
+                            let sliced = if s <= e { b[s..e].to_vec() } else { Vec::new() };
+                            self.stack.push(Value::List(Rc::new(RefCell::new(sliced))));
+                        }
+                        Value::Str(str_val) => {
+                            let chars: Vec<char> = str_val.chars().collect();
+                            let s = clamp(chars.len(), &start_v, 0);
+                            let e = clamp(chars.len(), &end_v, chars.len());
+                            let sliced: String = if s <= e { chars[s..e].iter().collect() } else { String::new() };
+                            self.stack.push(Value::Str(sliced));
+                        }
+                        _ => self.stack.push(Value::Null),
+                    }
+                }
                 OpCode::GetIndex => {
                     let idx = self.pop()?;
                     let obj = self.pop()?;
@@ -200,6 +251,16 @@ impl Vm {
                         }
                         (Value::Map(m), k) => {
                             let v = m.borrow().get(&k.map_key()).cloned().unwrap_or(Value::Null);
+                            self.stack.push(v);
+                        }
+                        (Value::Tuple(items), Value::Int(i)) => {
+                            let v = items.get(i as usize).cloned().unwrap_or(Value::Null);
+                            self.stack.push(v);
+                        }
+                        (Value::Str(s), Value::Int(i)) => {
+                            let chars: Vec<char> = s.chars().collect();
+                            let pos = if i < 0 { chars.len() as i64 + i } else { i } as usize;
+                            let v = chars.get(pos).copied().map(Value::Char).unwrap_or(Value::Null);
                             self.stack.push(v);
                         }
                         _ => self.stack.push(Value::Null),
@@ -531,6 +592,142 @@ impl Vm {
                 }
                 Ok(Value::Bool(false))
             }
+            "__map_Remove" => {
+                if let Value::Map(m) = &args[0] {
+                    return Ok(Value::Bool(m.borrow_mut().remove(&args[1].map_key()).is_some()));
+                }
+                Ok(Value::Bool(false))
+            }
+            "__map_Keys" => {
+                if let Value::Map(m) = &args[0] {
+                    let keys: Vec<Value> = m
+                        .borrow()
+                        .keys()
+                        .map(|k| {
+                            if let Some(s) = k.strip_prefix("s:") {
+                                Value::Str(s.to_string())
+                            } else if let Some(i) = k.strip_prefix("i:") {
+                                Value::Int(i.parse().unwrap_or(0))
+                            } else {
+                                Value::Str(k.clone())
+                            }
+                        })
+                        .collect();
+                    return Ok(Value::List(Rc::new(RefCell::new(keys))));
+                }
+                Ok(Value::List(Rc::new(RefCell::new(Vec::new()))))
+            }
+            "readFile" => {
+                let path = args[0].to_string();
+                match std::fs::read_to_string(&path) {
+                    Ok(s) => Ok(Value::Str(s)),
+                    Err(e) => Ok(io_err_value(e)),
+                }
+            }
+            "writeFile" => {
+                let path = args[0].to_string();
+                let content = args[1].to_string();
+                match std::fs::write(&path, content) {
+                    Ok(()) => Ok(Value::Null),
+                    Err(e) => Ok(io_err_value(e)),
+                }
+            }
+            "appendFile" => {
+                use std::io::Write;
+                let path = args[0].to_string();
+                let content = args[1].to_string();
+                match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    Ok(mut f) => match f.write_all(content.as_bytes()) {
+                        Ok(()) => Ok(Value::Null),
+                        Err(e) => Ok(io_err_value(e)),
+                    },
+                    Err(e) => Ok(io_err_value(e)),
+                }
+            }
+            "fileExists" => Ok(Value::Bool(std::path::Path::new(&args[0].to_string()).exists())),
+            "removeFile" => match std::fs::remove_file(args[0].to_string()) {
+                Ok(()) => Ok(Value::Null),
+                Err(e) => Ok(io_err_value(e)),
+            },
+            "listDir" => match std::fs::read_dir(args[0].to_string()) {
+                Ok(rd) => {
+                    let mut out = Vec::new();
+                    for e in rd.flatten() {
+                        out.push(Value::Str(e.file_name().to_string_lossy().to_string()));
+                    }
+                    Ok(Value::List(Rc::new(RefCell::new(out))))
+                }
+                Err(e) => Ok(io_err_value(e)),
+            },
+            "mkdir" => match std::fs::create_dir_all(args[0].to_string()) {
+                Ok(()) => Ok(Value::Null),
+                Err(e) => Ok(io_err_value(e)),
+            },
+            "isDir" => Ok(Value::Bool(std::path::Path::new(&args[0].to_string()).is_dir())),
+            "pathJoin" => {
+                let p = std::path::Path::new(&args[0].to_string()).join(args[1].to_string());
+                Ok(Value::Str(p.to_string_lossy().replace('\\', "/")))
+            }
+            "parseInt" => {
+                let s = args[0].to_string();
+                match s.trim().parse::<i64>() {
+                    Ok(n) => Ok(Value::Int(n)),
+                    Err(_) => Ok(Value::Error(Box::new(Value::Enum {
+                        enum_name: "ParseError".to_string(),
+                        variant: "InvalidFormat".to_string(),
+                        ordinal: 0,
+                    }))),
+                }
+            }
+            "parseFloat" => {
+                let s = args[0].to_string();
+                match s.trim().parse::<f64>() {
+                    Ok(f) => Ok(Value::Float(f)),
+                    Err(_) => Ok(Value::Error(Box::new(Value::Enum {
+                        enum_name: "ParseError".to_string(),
+                        variant: "InvalidFormat".to_string(),
+                        ordinal: 0,
+                    }))),
+                }
+            }
+            "args" => {
+                let items: Vec<Value> = std::env::args().skip(1).map(Value::Str).collect();
+                Ok(Value::List(Rc::new(RefCell::new(items))))
+            }
+            "getEnv" => match std::env::var(args[0].to_string()) {
+                Ok(v) => Ok(Value::Str(v)),
+                Err(_) => Ok(Value::Null),
+            },
+            "exit" => {
+                let code = match args.first() {
+                    Some(Value::Int(i)) => *i as i32,
+                    _ => 0,
+                };
+                std::process::exit(code);
+            }
+            "nowMs" => {
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                Ok(Value::Int(ms))
+            }
+            "sleep" => {
+                if let Some(Value::Int(ms)) = args.first() {
+                    if *ms > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(*ms as u64));
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "readLine" => {
+                let mut line = String::new();
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(0) => Ok(Value::Null),
+                    Ok(_) => Ok(Value::Str(line.trim_end_matches(&['\r', '\n'][..]).to_string())),
+                    Err(_) => Ok(Value::Null),
+                }
+            }
             "__map_Len" => {
                 if let Value::Map(m) = &args[0] {
                     return Ok(Value::Int(m.borrow().len() as i64));
@@ -589,4 +786,17 @@ impl Vm {
             other => Err(format!("runtime error: unknown native function '{}'", other)),
         }
     }
+}
+
+fn io_err_value(err: std::io::Error) -> Value {
+    let (variant, ordinal) = match err.kind() {
+        std::io::ErrorKind::NotFound => ("NotFound", 0),
+        std::io::ErrorKind::PermissionDenied => ("PermissionDenied", 1),
+        _ => ("Failed", 2),
+    };
+    Value::Error(Box::new(Value::Enum {
+        enum_name: "IoError".to_string(),
+        variant: variant.to_string(),
+        ordinal,
+    }))
 }

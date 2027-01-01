@@ -20,8 +20,11 @@ pub enum OpCode {
     SetStatic,
     NewList,
     NewMap,
+    NewTuple,
     GetIndex,
     SetIndex,
+    Slice,
+    Coalesce,
     Add,
     Sub,
     Mul,
@@ -84,6 +87,7 @@ pub enum Value {
     Object(Rc<RefCell<ObjectVal>>),
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<HashMap<String, Value>>>),
+    Tuple(Vec<Value>),
 }
 
 impl Value {
@@ -146,6 +150,10 @@ impl fmt::Display for Value {
                 write!(f, "[{}]", parts.join(", "))
             }
             Value::Map(m) => write!(f, "<Map len={}>", m.borrow().len()),
+            Value::Tuple(items) => {
+                let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
+                write!(f, "({})", parts.join(", "))
+            }
         }
     }
 }
