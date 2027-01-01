@@ -805,6 +805,33 @@ impl Vm {
                 let span = (hi - lo) as u64;
                 Ok(Value::Int(lo + (x % span) as i64))
             }
+            "regexIsMatch" => Ok(Value::Bool(crate::regex_mod::is_match(
+                &args[0].to_string(),
+                &args[1].to_string(),
+            ))),
+            "regexFind" => match crate::regex_mod::find(&args[0].to_string(), &args[1].to_string()) {
+                Some(s) => Ok(Value::Str(s)),
+                None => Ok(Value::Null),
+            },
+            "regexFindAll" => {
+                let items = crate::regex_mod::find_all(&args[0].to_string(), &args[1].to_string())
+                    .into_iter()
+                    .map(Value::Str)
+                    .collect();
+                Ok(Value::List(Rc::new(RefCell::new(items))))
+            }
+            "regexReplace" => Ok(Value::Str(crate::regex_mod::replace(
+                &args[0].to_string(),
+                &args[1].to_string(),
+                &args[2].to_string(),
+            ))),
+            "regexSplit" => {
+                let items = crate::regex_mod::split(&args[0].to_string(), &args[1].to_string())
+                    .into_iter()
+                    .map(Value::Str)
+                    .collect();
+                Ok(Value::List(Rc::new(RefCell::new(items))))
+            }
             "sha256Hex" => Ok(Value::Str(crate::crypto::sha256_hex(args[0].to_string().as_bytes()))),
             "base64Encode" => Ok(Value::Str(crate::crypto::base64_encode(args[0].to_string().as_bytes()))),
             "base64Decode" => Ok(Value::Str(crate::crypto::base64_decode(&args[0].to_string()))),
