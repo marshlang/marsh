@@ -1,0 +1,368 @@
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use marsh_core::{load_file, Checker};
+use marsh_vm::{compile, Vm};
+
+const VERSION: &str = "0.1.0-rs";
+
+const USAGE: &str = "\
+Marsh - lightweight object-oriented programming language (Rust toolchain)
+
+Usage:
+  marsh new <name>               Create a new Marsh project with marsh.toml
+  marsh run <file.mr>            Compile and run a Marsh file on bytecode VM
+  marsh check <file.mr>          Parse and typecheck a Marsh file
+  marsh test [file|dir] [flags]  Run @test functions (--filter, -v, --fail-fast)
+  marsh version                  Print the Marsh toolchain version
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprint!("{}", USAGE);
+        return ExitCode::from(1);
+    }
+    match args[0].as_str() {
+        "version" | "--version" | "-v" => {
+            println!("marsh {}", VERSION);
+            ExitCode::SUCCESS
+        }
+        "help" | "--help" | "-h" => {
+            print!("{}", USAGE);
+            ExitCode::SUCCESS
+        }
+        "new" => {
+            if args.len() < 2 {
+                eprintln!("error: missing project name for 'new'");
+                return ExitCode::from(1);
+            }
+            match cmd_new(&args[1]) {
+                Ok(()) => {
+                    println!("created project: {}", args[1]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "check" => {
+            let path = match resolve_entry(args.get(1).map(|s| s.as_str())) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            match frontend(&path) {
+                Ok(_) => {
+                    println!("ok: {}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "run" => {
+            let path = match resolve_entry(args.get(1).map(|s| s.as_str())) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            let prog = match frontend(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            let mod_ = match compile(&prog) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            let mut vm = Vm::new(mod_);
+            match vm.run() {
+                Ok(code) => {
+                    let _ = io::stdout().write_all(&vm.stdout);
+                    let _ = io::stderr().write_all(&vm.stderr);
+                    ExitCode::from((code & 0xff) as u8)
+                }
+                Err(e) => {
+                    let _ = io::stdout().write_all(&vm.stdout);
+                    let _ = io::stderr().write_all(&vm.stderr);
+                    eprintln!("{}", e);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "test" => cmd_test(&args[1..]),
+        other => {
+            eprintln!("error: unknown command '{}'\n\n{}", other, USAGE);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn find_std_dir() -> Option<PathBuf> {
+    if let Ok(env) = std::env::var("MARSH_STD") {
+        let p = PathBuf::from(env);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let p = cwd.join("std");
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join("std");
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_entry(arg: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(p) = arg {
+        return Ok(PathBuf::from(p));
+    }
+    let manifest = fs::read_to_string("marsh.toml")
+        .map_err(|_| "error: no input file specified and no marsh.toml found".to_string())?;
+    for line in manifest.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("entry") {
+            let val = rest.trim().strip_prefix('=').unwrap_or("").trim().trim_matches('"');
+            if !val.is_empty() {
+                return Ok(PathBuf::from(val));
+            }
+        }
+    }
+    Ok(PathBuf::from("src/main.mr"))
+}
+
+fn frontend(path: &Path) -> Result<marsh_core::ir::Program, String> {
+    let std_dir = find_std_dir();
+    let loaded = load_file(path, std_dir.as_deref())?;
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    if !errs.is_empty() {
+        let msgs: Vec<String> = errs.iter().map(|e| e.to_string()).collect();
+        return Err(msgs.join("\n"));
+    }
+    Ok(prog)
+}
+
+fn cmd_new(name: &str) -> Result<(), String> {
+    let root = Path::new(name);
+    let src_dir = root.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| format!("error: cannot create directory: {}", e))?;
+    let proj_name = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    let manifest = format!(
+        "name = \"{}\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\nout = \"build/{}.mrb\"\n",
+        proj_name, proj_name
+    );
+    let main_src = format!(
+        "use System.Console;\n\nint main() {{\n    Console.WriteLine(\"Hello from {}!\");\n    return 0;\n}}\n",
+        proj_name
+    );
+    fs::write(root.join("marsh.toml"), manifest)
+        .map_err(|e| format!("error: cannot write marsh.toml: {}", e))?;
+    fs::write(src_dir.join("main.mr"), main_src)
+        .map_err(|e| format!("error: cannot write src/main.mr: {}", e))?;
+    Ok(())
+}
+
+fn collect_test_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_test_files(&p, out);
+        } else if p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.ends_with("_test.mr"))
+            .unwrap_or(false)
+        {
+            out.push(p);
+        }
+    }
+}
+
+fn cmd_test(args: &[String]) -> ExitCode {
+    let mut filter: Option<String> = None;
+    let mut verbose = false;
+    let mut fail_fast = false;
+    let mut targets: Vec<PathBuf> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-v" | "--verbose" => verbose = true,
+            "--fail-fast" => fail_fast = true,
+            "--filter" | "-run" => {
+                if i + 1 < args.len() {
+                    i += 1;
+                    filter = Some(args[i].to_lowercase());
+                }
+            }
+            s if s.starts_with("--filter=") => {
+                filter = Some(s.trim_start_matches("--filter=").to_lowercase());
+            }
+            other => targets.push(PathBuf::from(other)),
+        }
+        i += 1;
+    }
+
+    let mut files = Vec::new();
+    if targets.is_empty() {
+        for sub in ["src", "tests"] {
+            let p = Path::new(sub);
+            if p.is_dir() {
+                collect_test_files(p, &mut files);
+            }
+        }
+    } else {
+        for t in targets {
+            if t.is_dir() {
+                collect_test_files(&t, &mut files);
+            } else {
+                files.push(t);
+            }
+        }
+    }
+    files.sort();
+    if files.is_empty() {
+        println!("no *_test.mr files found");
+        return ExitCode::SUCCESS;
+    }
+
+    let total_start = Instant::now();
+    let (mut passed, mut failed, mut skipped) = (0usize, 0usize, 0usize);
+
+    'outer: for file_path in &files {
+        let prog = match frontend(file_path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{}", e);
+                failed += 1;
+                if fail_fast {
+                    break;
+                }
+                continue;
+            }
+        };
+        let mod_ = match compile(&prog) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{}", e);
+                failed += 1;
+                if fail_fast {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let mut indices = Vec::new();
+        for (idx, f) in mod_.functions.iter().enumerate() {
+            if f.arity != 0 || f.name.contains('.') {
+                continue;
+            }
+            if f.is_test || f.name.starts_with("Test") {
+                if let Some(ref flt) = filter {
+                    let hay = format!("{} {}", f.name, f.test_name.as_deref().unwrap_or("")).to_lowercase();
+                    if !hay.contains(flt) {
+                        continue;
+                    }
+                }
+                indices.push(idx);
+            }
+        }
+        if indices.is_empty() {
+            continue;
+        }
+
+        println!("{}", file_path.display());
+        for idx in indices {
+            let f = &mod_.functions[idx];
+            let label = f.test_name.as_deref().unwrap_or(&f.name).to_string();
+            if f.is_skip {
+                match &f.skip_reason {
+                    Some(r) if !r.is_empty() => println!("  SKIP {} ({})", label, r),
+                    _ => println!("  SKIP {}", label),
+                }
+                skipped += 1;
+                continue;
+            }
+            let start = Instant::now();
+            let mut vm = Vm::new(mod_.clone());
+            let res = vm.run_func(idx);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            match res {
+                Ok(0) => {
+                    passed += 1;
+                    println!("  PASS {} ({:.1}ms)", label, ms);
+                    if verbose {
+                        for line in String::from_utf8_lossy(&vm.stdout).lines() {
+                            println!("       {}", line);
+                        }
+                    }
+                }
+                Ok(code) => {
+                    failed += 1;
+                    println!("  FAIL {} ({:.1}ms) (exit {})", label, ms, code);
+                    for line in String::from_utf8_lossy(&vm.stderr).lines() {
+                        eprintln!("       {}", line);
+                    }
+                    if fail_fast {
+                        break 'outer;
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    println!("  FAIL {} ({:.1}ms)", label, ms);
+                    eprintln!("       {}", e);
+                    for line in String::from_utf8_lossy(&vm.stderr).lines() {
+                        eprintln!("       {}", line);
+                    }
+                    if fail_fast {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "\nSummary: {} passed, {} failed, {} skipped ({:.1}ms)",
+        passed, failed, skipped, total_ms
+    );
+    if failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}

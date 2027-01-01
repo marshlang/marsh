@@ -1,0 +1,13 @@
+[package]
+name = "marsh-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "marsh"
+path = "src/main.rs"
+
+[dependencies]
+marsh-frontend = { path = "../marsh-frontend" }
+marsh-core = { path = "../marsh-core" }
+marsh-vm = { path = "../marsh-vm" }

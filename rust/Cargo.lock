@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "marsh-cli"
+version = "0.1.0-dev"
+dependencies = [
+ "marsh-core",
+ "marsh-frontend",
+ "marsh-vm",
+]
+
+[[package]]
 name = "marsh-core"
 version = "0.1.0-dev"
 dependencies = [
