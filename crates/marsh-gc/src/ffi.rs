@@ -245,6 +245,17 @@ pub unsafe extern "C" fn marsh_gc_live_count(rt: *const MarshGcRuntime) -> usize
     rt.heap.live_count()
 }
 
+/// # Safety
+/// `rt` must be a valid pointer returned by `marsh_gc_new`.
+#[no_mangle]
+pub unsafe extern "C" fn marsh_gc_get_type_id(rt: *const MarshGcRuntime, obj: u32) -> u32 {
+    let rt = &*rt;
+    rt.heap
+        .header(GcRef(obj))
+        .map(|h| h.type_id)
+        .unwrap_or(u32::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

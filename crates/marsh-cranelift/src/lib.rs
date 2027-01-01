@@ -44,15 +44,15 @@ extern void marsh_gc_pop_roots(MarshGcRuntime* rt, size_t count);
 extern size_t marsh_gc_collect_minor(MarshGcRuntime* rt);
 extern size_t marsh_gc_collect_major(MarshGcRuntime* rt);
 extern size_t marsh_gc_live_count(const MarshGcRuntime* rt);
+extern uint32_t marsh_gc_get_type_id(const MarshGcRuntime* rt, uint32_t obj);
 
 static MarshGcRuntime* g_gc = NULL;
-static uint32_t g_default_type = 0;
+static uint32_t g_registered_types = 0;
 
 __attribute__((constructor))
 static void marsh_rt_init(void) {
     g_gc = marsh_gc_new();
-    const char* name = "Object";
-    g_default_type = marsh_gc_register_type(g_gc, (const uint8_t*)name, 6, 64, 0);
+    g_registered_types = 0;
 }
 
 __attribute__((destructor))
@@ -82,9 +82,19 @@ int64_t marsh_rt_take_err(void) {
 
 int64_t marsh_rt_alloc_obj(int64_t type_id, int64_t slot_count) {
     if (!g_gc) marsh_rt_init();
-    (void)type_id;
-    uint32_t r = marsh_gc_alloc_obj(g_gc, g_default_type, (size_t)(slot_count < 0 ? 0 : slot_count));
+    uint32_t tid = (uint32_t)(type_id < 0 ? 0 : type_id);
+    while (g_registered_types <= tid) {
+        const char* name = "Obj";
+        marsh_gc_register_type(g_gc, (const uint8_t*)name, 3, 64, 0);
+        g_registered_types++;
+    }
+    uint32_t r = marsh_gc_alloc_obj(g_gc, tid, (size_t)(slot_count < 0 ? 0 : slot_count));
     return (int64_t)r;
+}
+
+int64_t marsh_rt_get_type_id(int64_t obj_ref) {
+    if (!g_gc) return -1;
+    return (int64_t)marsh_gc_get_type_id(g_gc, (uint32_t)obj_ref);
 }
 
 int64_t marsh_rt_get_field(int64_t obj_ref, int64_t idx) {
@@ -218,6 +228,7 @@ struct RtFuncs {
     alloc_obj: FuncId,
     get_field: FuncId,
     set_field: FuncId,
+    get_type_id: FuncId,
     str_concat: FuncId,
     int_to_str: FuncId,
     bool_to_str: FuncId,
@@ -278,6 +289,7 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         alloc_obj: declare_rt(&mut module, "marsh_rt_alloc_obj", &[types::I64, types::I64], Some(types::I64))?,
         get_field: declare_rt(&mut module, "marsh_rt_get_field", &[types::I64, types::I64], Some(types::I64))?,
         set_field: declare_rt(&mut module, "marsh_rt_set_field", &[types::I64, types::I64, types::I64], None)?,
+        get_type_id: declare_rt(&mut module, "marsh_rt_get_type_id", &[types::I64], Some(types::I64))?,
         str_concat: declare_rt(&mut module, "marsh_rt_str_concat", &[types::I64, types::I64], Some(types::I64))?,
         int_to_str: declare_rt(&mut module, "marsh_rt_int_to_str", &[types::I64], Some(types::I64))?,
         bool_to_str: declare_rt(&mut module, "marsh_rt_bool_to_str", &[types::I64], Some(types::I64))?,
@@ -474,11 +486,16 @@ pub fn build_executable(prog: &Program, out_path: &Path) -> Result<(), String> {
 
 fn find_marsh_gc_staticlib() -> Result<std::path::PathBuf, String> {
     let mut cands = Vec::new();
+    let (primary, secondary) = if cfg!(debug_assertions) {
+        ("target/debug/libmarsh_gc.a", "target/release/libmarsh_gc.a")
+    } else {
+        ("target/release/libmarsh_gc.a", "target/debug/libmarsh_gc.a")
+    };
     if let Ok(cwd) = std::env::current_dir() {
-        cands.push(cwd.join("target/release/libmarsh_gc.a"));
-        cands.push(cwd.join("target/debug/libmarsh_gc.a"));
-        cands.push(cwd.join("../../target/release/libmarsh_gc.a"));
-        cands.push(cwd.join("../../target/debug/libmarsh_gc.a"));
+        cands.push(cwd.join(primary));
+        cands.push(cwd.join(format!("../../{}", primary)));
+        cands.push(cwd.join(secondary));
+        cands.push(cwd.join(format!("../../{}", secondary)));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -1330,22 +1347,74 @@ impl<'a> AotCompiler<'a> {
                         Type::Class(c) => c.clone(),
                         _ => self.cur_class.clone().unwrap_or_default(),
                     };
-                    let key = format!("{}__{}", owner, mname);
-                    let fid = *self
-                        .funcs
-                        .get(&key)
-                        .ok_or_else(|| format!("AOT Phase 2: unsupported method '{}'", key))?;
                     let mut arg_vals = vec![recv_ptr];
                     for a in args {
                         arg_vals.push(self.compile_expr(b, vars, a, ret_ty)?);
                     }
-                    let callee = self.module.declare_func_in_func(fid, b.func);
-                    let call = b.ins().call(callee, &arg_vals);
-                    let results = b.inst_results(call);
-                    return Ok(results
-                        .first()
-                        .copied()
-                        .unwrap_or_else(|| b.ins().iconst(types::I64, 0)));
+                    let direct_key = format!("{}__{}", owner, mname);
+                    if let Some(&fid) = self.funcs.get(&direct_key) {
+                        let callee = self.module.declare_func_in_func(fid, b.func);
+                        let call = b.ins().call(callee, &arg_vals);
+                        let results = b.inst_results(call);
+                        return Ok(results
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| b.ins().iconst(types::I64, 0)));
+                    }
+
+                    // Dynamic / interface dispatch across classes implementing `mname`.
+                    let suffix = format!("__{}", mname);
+                    let mut candidates: Vec<(i64, FuncId)> = self
+                        .funcs
+                        .iter()
+                        .filter_map(|(k, &fid)| {
+                            let cls = k.strip_suffix(&suffix)?;
+                            let tid = self.layouts.get(cls)?.type_id;
+                            Some((tid, fid))
+                        })
+                        .collect();
+                    candidates.sort_by_key(|(tid, _)| *tid);
+                    if candidates.is_empty() {
+                        return Err(format!("AOT Phase 2: unsupported method '{}'", direct_key));
+                    }
+                    if candidates.len() == 1 {
+                        let callee = self.module.declare_func_in_func(candidates[0].1, b.func);
+                        let call = b.ins().call(callee, &arg_vals);
+                        let results = b.inst_results(call);
+                        return Ok(results
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| b.ins().iconst(types::I64, 0)));
+                    }
+                    let gtid = self.module.declare_func_in_func(self.rt.get_type_id, b.func);
+                    let tid_call = b.ins().call(gtid, &[recv_ptr]);
+                    let actual_tid = b.inst_results(tid_call)[0];
+                    let res_ct = cl_type(&ex.ty);
+                    let merge_bb = b.create_block();
+                    b.append_block_param(merge_bb, res_ct);
+                    for (tid, fid) in candidates {
+                        let hit_bb = b.create_block();
+                        let next_bb = b.create_block();
+                        let eq = b.ins().icmp_imm_s(IntCC::Equal, actual_tid, tid);
+                        b.ins().brif(eq, hit_bb, &[], next_bb, &[]);
+                        b.switch_to_block(hit_bb);
+                        b.seal_block(hit_bb);
+                        let callee = self.module.declare_func_in_func(fid, b.func);
+                        let call = b.ins().call(callee, &arg_vals);
+                        let rv = b
+                            .inst_results(call)
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| b.ins().iconst(res_ct, 0));
+                        b.ins().jump(merge_bb, &[rv.into()]);
+                        b.switch_to_block(next_bb);
+                        b.seal_block(next_bb);
+                    }
+                    let z = b.ins().iconst(res_ct, 0);
+                    b.ins().jump(merge_bb, &[z.into()]);
+                    b.switch_to_block(merge_bb);
+                    b.seal_block(merge_bb);
+                    return Ok(b.block_params(merge_bb)[0]);
                 }
 
                 let fid = *self
