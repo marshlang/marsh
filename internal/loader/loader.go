@@ -90,20 +90,22 @@ func (l *Loader) visit(absPath, displayPath string) error {
 
 	curDir := filepath.Dir(absPath)
 	for _, imp := range file.Imports {
-		targetAbs, targetDisplay, err := l.resolveImport(curDir, imp)
+		targets, err := l.resolveImportTargets(curDir, imp)
 		if err != nil {
 			return err
 		}
-		if imp.Alias != "" {
-			if l.aliases[displayPath] == nil {
-				l.aliases[displayPath] = make(map[string]string)
+		for _, t := range targets {
+			if imp.Alias != "" {
+				if l.aliases[displayPath] == nil {
+					l.aliases[displayPath] = make(map[string]string)
+				}
+				l.aliases[displayPath][imp.Alias] = t.display
+			} else {
+				l.unqualified[displayPath] = append(l.unqualified[displayPath], t.display)
 			}
-			l.aliases[displayPath][imp.Alias] = targetDisplay
-		} else {
-			l.unqualified[displayPath] = append(l.unqualified[displayPath], targetDisplay)
-		}
-		if err := l.visit(targetAbs, targetDisplay); err != nil {
-			return err
+			if err := l.visit(t.abs, t.display); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -120,31 +122,62 @@ func joinModulePath(parts []string) string {
 	return filepath.Join(segs...)
 }
 
-func (l *Loader) resolveImport(curDir string, imp *ast.ImportDecl) (string, string, error) {
-	rel := joinModulePath(imp.Path)
+type importTarget struct {
+	abs     string
+	display string
+}
 
-	candidates := []string{
-		filepath.Join(curDir, rel),
-		filepath.Join(l.rootDir, rel),
-	}
+func (l *Loader) resolveImportTargets(curDir string, imp *ast.ImportDecl) ([]importTarget, error) {
+	rel := joinModulePath(imp.Path)
+	dirRel := filepath.Join(imp.Path...)
+
+	roots := []string{curDir, l.rootDir}
 	if len(imp.Path) > 0 && imp.Path[0] == "System" {
 		if stdEnv := os.Getenv("MARSH_STD"); stdEnv != "" {
-			candidates = append([]string{filepath.Join(stdEnv, rel)}, candidates...)
+			roots = append([]string{stdEnv}, roots...)
 		}
 		if cwd, err := os.Getwd(); err == nil {
-			candidates = append(candidates, filepath.Join(cwd, "std", rel))
+			roots = append(roots, filepath.Join(cwd, "std"))
 		}
 		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "std", rel))
+			roots = append(roots, filepath.Join(filepath.Dir(exe), "std"))
 		}
 	}
-	for _, cand := range candidates {
+
+	// 1. Exact file match: `Foo/Bar.mr`
+	for _, root := range roots {
+		cand := filepath.Join(root, rel)
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			abs, _ := filepath.Abs(cand)
-			return abs, rel, nil
+			return []importTarget{{abs: abs, display: rel}}, nil
 		}
 	}
-	return "", "", fmt.Errorf("%s: import error: cannot find module '%s' (looked for '%s')",
+
+	// 2. Directory package match: `Foo/*.mr` (e.g. `use System;`)
+	for _, root := range roots {
+		dirCand := filepath.Join(root, dirRel)
+		info, err := os.Stat(dirCand)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(dirCand)
+		if err != nil {
+			continue
+		}
+		var out []importTarget
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".mr") {
+				continue
+			}
+			abs, _ := filepath.Abs(filepath.Join(dirCand, e.Name()))
+			out = append(out, importTarget{abs: abs, display: filepath.Join(dirRel, e.Name())})
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	return nil, fmt.Errorf("%s: import error: cannot find module '%s' (looked for '%s')",
 		imp.Span, strings.Join(imp.Path, "."), rel)
 }
 

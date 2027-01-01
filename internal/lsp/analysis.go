@@ -67,10 +67,12 @@ func (a *docAnalysis) declURI(file string) string {
 }
 
 var stdModules = []string{
+	"System",
 	"System.Console",
 	"System.IO",
 	"System.Environment",
 	"System.Convert",
+	"System.DateTime",
 	"System.Math",
 	"System.Text",
 	"System.Text.Json",
@@ -263,8 +265,8 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 
 		curDir := filepath.Dir(absPath)
 		for _, imp := range file.Imports {
-			targetAbs, targetDisplay, ok := resolveModuleFile(rootDir, curDir, imp.Path)
-			if !ok {
+			targets := resolveModuleTargets(rootDir, curDir, imp.Path)
+			if len(targets) == 0 {
 				if absPath == absEntry {
 					diags = append(diags, Diagnostic{
 						Range:    spanToRange(imp.Span, len(strings.Join(imp.Path, "."))),
@@ -275,15 +277,17 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 				}
 				continue
 			}
-			if imp.Alias != "" {
-				if aliases[displayPath] == nil {
-					aliases[displayPath] = make(map[string]string)
+			for _, t := range targets {
+				if imp.Alias != "" {
+					if aliases[displayPath] == nil {
+						aliases[displayPath] = make(map[string]string)
+					}
+					aliases[displayPath][imp.Alias] = t.display
+				} else {
+					unqualified[displayPath] = append(unqualified[displayPath], t.display)
 				}
-				aliases[displayPath][imp.Alias] = targetDisplay
-			} else {
-				unqualified[displayPath] = append(unqualified[displayPath], targetDisplay)
+				visit(t.abs, t.display)
 			}
-			visit(targetAbs, targetDisplay)
 		}
 
 		states[absPath] = 2
@@ -299,37 +303,64 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 	}, diags
 }
 
-func resolveModuleFile(rootDir, curDir string, parts []string) (string, string, bool) {
+type modTarget struct {
+	abs     string
+	display string
+}
+
+func resolveModuleTargets(rootDir, curDir string, parts []string) []modTarget {
 	if len(parts) == 0 {
-		return "", "", false
+		return nil
 	}
 	segs := make([]string, len(parts))
 	copy(segs, parts)
 	segs[len(segs)-1] += ".mr"
 	rel := filepath.Join(segs...)
+	dirRel := filepath.Join(parts...)
 
-	candidates := []string{
-		filepath.Join(curDir, rel),
-		filepath.Join(rootDir, rel),
-	}
+	roots := []string{curDir, rootDir}
 	if parts[0] == "System" {
 		if stdEnv := os.Getenv("MARSH_STD"); stdEnv != "" {
-			candidates = append([]string{filepath.Join(stdEnv, rel)}, candidates...)
+			roots = append([]string{stdEnv}, roots...)
 		}
 		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "std", rel))
+			roots = append(roots, filepath.Join(filepath.Dir(exe), "std"))
 		}
 		if cwd, err := os.Getwd(); err == nil {
-			candidates = append(candidates, filepath.Join(cwd, "std", rel))
+			roots = append(roots, filepath.Join(cwd, "std"))
 		}
 	}
-	for _, cand := range candidates {
+
+	for _, root := range roots {
+		cand := filepath.Join(root, rel)
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			abs, _ := filepath.Abs(cand)
-			return abs, rel, true
+			return []modTarget{{abs: abs, display: rel}}
 		}
 	}
-	return "", "", false
+	for _, root := range roots {
+		dirCand := filepath.Join(root, dirRel)
+		info, err := os.Stat(dirCand)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(dirCand)
+		if err != nil {
+			continue
+		}
+		var out []modTarget
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".mr") {
+				continue
+			}
+			abs, _ := filepath.Abs(filepath.Join(dirCand, e.Name()))
+			out = append(out, modTarget{abs: abs, display: filepath.Join(dirRel, e.Name())})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 func formatTypeRef(ref *ast.TypeRef) string {
