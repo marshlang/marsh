@@ -1,7 +1,6 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpCode {
@@ -49,6 +48,8 @@ pub enum OpCode {
     CallNative,
     MakeClosure,
     CallIndirect,
+    Spawn,
+    NewChan,
     Return,
     Propagate,
 }
@@ -72,6 +73,94 @@ pub struct ObjectVal {
     pub fields: HashMap<String, Value>,
 }
 
+#[derive(Debug)]
+pub struct TaskState {
+    res: Mutex<Option<Result<Value, String>>>,
+    cvar: Condvar,
+}
+
+impl TaskState {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            res: Mutex::new(None),
+            cvar: Condvar::new(),
+        })
+    }
+
+    pub fn complete(&self, r: Result<Value, String>) {
+        let mut guard = self.res.lock().unwrap();
+        *guard = Some(r);
+        self.cvar.notify_all();
+    }
+
+    pub fn wait(&self) -> Result<Value, String> {
+        let mut guard = self.res.lock().unwrap();
+        while guard.is_none() {
+            guard = self.cvar.wait(guard).unwrap();
+        }
+        guard.as_ref().unwrap().clone()
+    }
+}
+
+#[derive(Debug)]
+struct ChanInner {
+    queue: VecDeque<Value>,
+    closed: bool,
+}
+
+#[derive(Debug)]
+pub struct ChanState {
+    inner: Mutex<ChanInner>,
+    cvar: Condvar,
+    cap: usize,
+}
+
+impl ChanState {
+    pub fn new(cap: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(ChanInner {
+                queue: VecDeque::new(),
+                closed: false,
+            }),
+            cvar: Condvar::new(),
+            cap,
+        })
+    }
+
+    pub fn send(&self, v: Value) {
+        let mut guard = self.inner.lock().unwrap();
+        if self.cap > 0 {
+            while guard.queue.len() >= self.cap && !guard.closed {
+                guard = self.cvar.wait(guard).unwrap();
+            }
+        }
+        if !guard.closed {
+            guard.queue.push_back(v);
+            self.cvar.notify_all();
+        }
+    }
+
+    pub fn recv(&self) -> Option<Value> {
+        let mut guard = self.inner.lock().unwrap();
+        loop {
+            if let Some(v) = guard.queue.pop_front() {
+                self.cvar.notify_all();
+                return Some(v);
+            }
+            if guard.closed {
+                return None;
+            }
+            guard = self.cvar.wait(guard).unwrap();
+        }
+    }
+
+    pub fn close(&self) {
+        let mut guard = self.inner.lock().unwrap();
+        guard.closed = true;
+        self.cvar.notify_all();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Value {
     Null,
@@ -86,14 +175,16 @@ pub enum Value {
         ordinal: usize,
     },
     Error(Box<Value>),
-    Object(Rc<RefCell<ObjectVal>>),
-    List(Rc<RefCell<Vec<Value>>>),
-    Map(Rc<RefCell<HashMap<String, Value>>>),
+    Object(Arc<Mutex<ObjectVal>>),
+    List(Arc<Mutex<Vec<Value>>>),
+    Map(Arc<Mutex<HashMap<String, Value>>>),
     Tuple(Vec<Value>),
     Closure {
         fn_idx: usize,
         captures: Vec<Value>,
     },
+    Task(Arc<TaskState>),
+    Chan(Arc<ChanState>),
 }
 
 impl Value {
@@ -133,7 +224,7 @@ impl Value {
             (Value::Error(a), Value::Error(b)) => a.equals(b),
             (Value::Error(a), b) => a.equals(b),
             (a, Value::Error(b)) => a.equals(b),
-            (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+            (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -150,17 +241,19 @@ impl fmt::Display for Value {
             Value::Str(s) => write!(f, "{}", s),
             Value::Enum { enum_name, variant, .. } => write!(f, "{}.{}", enum_name, variant),
             Value::Error(inner) => write!(f, "{}", inner),
-            Value::Object(o) => write!(f, "<{}>", o.borrow().class_name),
+            Value::Object(o) => write!(f, "<{}>", o.lock().unwrap().class_name),
             Value::List(items) => {
-                let parts: Vec<String> = items.borrow().iter().map(|v| v.to_string()).collect();
+                let parts: Vec<String> = items.lock().unwrap().iter().map(|v| v.to_string()).collect();
                 write!(f, "[{}]", parts.join(", "))
             }
-            Value::Map(m) => write!(f, "<Map len={}>", m.borrow().len()),
+            Value::Map(m) => write!(f, "<Map len={}>", m.lock().unwrap().len()),
             Value::Tuple(items) => {
                 let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
                 write!(f, "({})", parts.join(", "))
             }
             Value::Closure { fn_idx, .. } => write!(f, "<closure #{}>", fn_idx),
+            Value::Task(_) => write!(f, "<Task>"),
+            Value::Chan(_) => write!(f, "<Chan>"),
         }
     }
 }

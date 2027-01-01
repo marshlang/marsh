@@ -54,3 +54,49 @@ fn task_manager_matches_go_vm_byte_for_byte() {
     assert_eq!(rust_out, go_out);
     assert_eq!(rust_err, go_err);
 }
+
+#[test]
+fn spawn_and_chan_matches_go_vm_byte_for_byte() {
+    let tmp = std::env::temp_dir().join("marsh_rust_spawn_parity.mr");
+    let src = r#"
+use System.Console;
+
+int main() {
+    var job = spawn {
+        return 42;
+    };
+    Console.WriteLine($"job={job.Await()}");
+
+    var ch = new Chan<int>(5);
+    spawn {
+        foreach var i in 1..5 {
+            ch.Send(i * i);
+        }
+        ch.Close();
+    };
+
+    var sum = 0;
+    foreach var val in ch {
+        sum += val;
+    }
+    Console.WriteLine($"sum={sum}");
+    return 0;
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+
+    let root = repo_root();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+    let mut vm = Vm::new(mod_);
+    let rust_code = vm.run().expect("run");
+    let rust_out = String::from_utf8_lossy(&vm.stdout).to_string();
+
+    let go = Command::new("marsh").arg("run").arg(&tmp).output().expect("go marsh");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(rust_code as i32, go.status.code().unwrap_or(-1));
+    assert_eq!(rust_out, String::from_utf8_lossy(&go.stdout).to_string());
+}

@@ -1424,6 +1424,15 @@ impl Checker {
                     "Split" => (Type::List(Box::new(Type::String)), true, Some("__str_Split".to_string())),
                     _ => (Type::Invalid, false, None),
                 },
+                Type::Task(ref elem) => match name.as_str() {
+                    "Await" => ((**elem).clone(), true, Some("__task_Await".to_string())),
+                    _ => (Type::Invalid, false, None),
+                },
+                Type::Chan(ref elem) => match name.as_str() {
+                    "Send" | "Close" => (Type::Void, true, Some(format!("__chan_{}", name))),
+                    "Recv" => (Type::Nullable(elem.clone()), true, Some("__chan_Recv".to_string())),
+                    _ => (Type::Invalid, false, None),
+                },
                 _ => (Type::Any, false, None),
             };
             let final_ty = if *safe { Type::Nullable(Box::new(ty)) } else { ty };

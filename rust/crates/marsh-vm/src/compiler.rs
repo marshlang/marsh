@@ -355,6 +355,25 @@ impl<'a> FnCompiler<'a> {
                     return Ok(());
                 }
                 if let Some(it) = iterable {
+                    if matches!(it.ty, Type::Chan(_)) {
+                        self.compile_expr(fi, it)?;
+                        let ch_slot = self.fresh_temp();
+                        fi.emit(OpCode::StoreLocal, ch_slot, 0);
+                        let item_slot = self.add_local(name);
+                        let start = fi.code.len();
+                        fi.emit(OpCode::LoadLocal, ch_slot, 0);
+                        let recv_name = fi.add_const(Value::Str("__chan_Recv".to_string()));
+                        fi.emit(OpCode::CallNative, recv_name, 1);
+                        fi.emit(OpCode::StoreLocal, item_slot, 0);
+                        fi.emit(OpCode::LoadLocal, item_slot, 0);
+                        fi.emit(OpCode::Null, 0, 0);
+                        fi.emit(OpCode::Neq, 0, 0);
+                        let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                        self.compile_block(fi, body)?;
+                        fi.emit(OpCode::Jump, start, 0);
+                        fi.patch(jf, fi.code.len());
+                        return Ok(());
+                    }
                     self.compile_expr(fi, it)?;
                     let list_slot = self.fresh_temp();
                     fi.emit(OpCode::StoreLocal, list_slot, 0);
@@ -738,6 +757,16 @@ impl<'a> FnCompiler<'a> {
                 fi.emit(OpCode::GetIndex, 0, 0);
             }
             ExprKind::New { class_name, args } => {
+                if class_name == "Chan" {
+                    if let Some(cap) = args.first() {
+                        self.compile_expr(fi, cap)?;
+                    } else {
+                        let z = fi.add_const(Value::Int(0));
+                        fi.emit(OpCode::Const, z, 0);
+                    }
+                    fi.emit(OpCode::NewChan, 0, 0);
+                    return Ok(());
+                }
                 for a in args {
                     self.compile_expr(fi, a)?;
                 }
@@ -834,6 +863,51 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 fi.emit(OpCode::MakeClosure, fn_idx, captures.len());
+            }
+            ExprKind::Spawn { expr, body, .. } => {
+                // Capture all currently-in-scope local variables so spawn blocks work like closures.
+                let mut cap_names: Vec<String> = self.locals.keys().cloned().collect();
+                cap_names.sort();
+                let mut sc = FnCompiler::new(
+                    self.func_index,
+                    self.base_func_count + self.extra_funcs.len() + 1,
+                    false,
+                );
+                for cap in &cap_names {
+                    sc.add_local(cap);
+                }
+                let mut sfi = FuncInfo {
+                    name: format!("<spawn_{}>", self.extra_funcs.len()),
+                    arity: 0,
+                    local_count: 0,
+                    is_test: false,
+                    test_name: None,
+                    is_skip: false,
+                    skip_reason: None,
+                    code: Vec::new(),
+                    constants: Vec::new(),
+                };
+                if let Some(ref e) = expr {
+                    sc.compile_expr(&mut sfi, e)?;
+                    sfi.emit(OpCode::Return, 0, 0);
+                } else if let Some(ref b) = body {
+                    sc.compile_block(&mut sfi, b)?;
+                    sc.emit_defers(&mut sfi)?;
+                    sfi.emit(OpCode::Null, 0, 0);
+                    sfi.emit(OpCode::Return, 0, 0);
+                } else {
+                    sfi.emit(OpCode::Null, 0, 0);
+                    sfi.emit(OpCode::Return, 0, 0);
+                }
+                sfi.local_count = sc.next_local;
+                let fn_idx = self.base_func_count + self.extra_funcs.len();
+                self.extra_funcs.push(sfi);
+                self.extra_funcs.extend(sc.extra_funcs);
+                for cap in &cap_names {
+                    let slot = self.locals[cap];
+                    fi.emit(OpCode::LoadLocal, slot, 0);
+                }
+                fi.emit(OpCode::Spawn, fn_idx, cap_names.len());
             }
             ExprKind::Propagate(inner) => {
                 self.compile_expr(fi, inner)?;

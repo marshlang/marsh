@@ -1,8 +1,7 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use crate::bytecode::{FieldDefault, Module, ObjectVal, OpCode, Value};
+use crate::bytecode::{ChanState, FieldDefault, Module, ObjectVal, OpCode, TaskState, Value};
 
 struct Frame {
     fn_idx: usize,
@@ -118,8 +117,8 @@ impl Vm {
                                 FieldDefault::Int(i) => Value::Int(*i),
                                 FieldDefault::Float(f) => Value::Float(*f),
                                 FieldDefault::Str(s) => Value::Str(s.clone()),
-                                FieldDefault::EmptyList => Value::List(Rc::new(RefCell::new(Vec::new()))),
-                                FieldDefault::EmptyMap => Value::Map(Rc::new(RefCell::new(HashMap::new()))),
+                                FieldDefault::EmptyList => Value::List(Arc::new(Mutex::new(Vec::new()))),
+                                FieldDefault::EmptyMap => Value::Map(Arc::new(Mutex::new(HashMap::new()))),
                             };
                             fields.insert(fname.clone(), val);
                         }
@@ -130,7 +129,7 @@ impl Vm {
                         }
                     }
                     // Initialize empty list/map defaults commonly used in classes.
-                    let obj = Rc::new(RefCell::new(ObjectVal {
+                    let obj = Arc::new(Mutex::new(ObjectVal {
                         class_name: cls_name,
                         fields,
                     }));
@@ -144,7 +143,7 @@ impl Vm {
                     let obj = self.pop()?;
                     match obj {
                         Value::Object(o) => {
-                            let v = o.borrow().fields.get(&name).cloned().unwrap_or(Value::Null);
+                            let v = o.lock().unwrap().fields.get(&name).cloned().unwrap_or(Value::Null);
                             self.stack.push(v);
                         }
                         _ => self.stack.push(Value::Null),
@@ -158,7 +157,7 @@ impl Vm {
                     let val = self.pop()?;
                     let obj = self.pop()?;
                     if let Value::Object(o) = obj {
-                        o.borrow_mut().fields.insert(name, val);
+                        o.lock().unwrap().fields.insert(name, val);
                     }
                 }
                 OpCode::GetStatic => {
@@ -183,7 +182,7 @@ impl Vm {
                     for i in (0..n).rev() {
                         items[i] = self.pop()?;
                     }
-                    self.stack.push(Value::List(Rc::new(RefCell::new(items))));
+                    self.stack.push(Value::List(Arc::new(Mutex::new(items))));
                 }
                 OpCode::NewMap => {
                     let n = inst.a;
@@ -193,7 +192,7 @@ impl Vm {
                         let k = self.pop()?;
                         m.insert(k.map_key(), v);
                     }
-                    self.stack.push(Value::Map(Rc::new(RefCell::new(m))));
+                    self.stack.push(Value::Map(Arc::new(Mutex::new(m))));
                 }
                 OpCode::NewTuple => {
                     let n = inst.a;
@@ -230,11 +229,11 @@ impl Vm {
                     };
                     match obj {
                         Value::List(items) => {
-                            let b = items.borrow();
+                            let b = items.lock().unwrap();
                             let s = clamp(b.len(), &start_v, 0);
                             let e = clamp(b.len(), &end_v, b.len());
                             let sliced = if s <= e { b[s..e].to_vec() } else { Vec::new() };
-                            self.stack.push(Value::List(Rc::new(RefCell::new(sliced))));
+                            self.stack.push(Value::List(Arc::new(Mutex::new(sliced))));
                         }
                         Value::Str(str_val) => {
                             let chars: Vec<char> = str_val.chars().collect();
@@ -251,13 +250,13 @@ impl Vm {
                     let obj = self.pop()?;
                     match (obj, idx) {
                         (Value::List(items), Value::Int(i)) => {
-                            let borrow = items.borrow();
+                            let borrow = items.lock().unwrap();
                             let pos = if i < 0 { borrow.len() as i64 + i } else { i } as usize;
                             let v = borrow.get(pos).cloned().unwrap_or(Value::Null);
                             self.stack.push(v);
                         }
                         (Value::Map(m), k) => {
-                            let v = m.borrow().get(&k.map_key()).cloned().unwrap_or(Value::Null);
+                            let v = m.lock().unwrap().get(&k.map_key()).cloned().unwrap_or(Value::Null);
                             self.stack.push(v);
                         }
                         (Value::Tuple(items), Value::Int(i)) => {
@@ -279,14 +278,14 @@ impl Vm {
                     let obj = self.pop()?;
                     match (obj, idx) {
                         (Value::List(items), Value::Int(i)) => {
-                            let mut borrow = items.borrow_mut();
+                            let mut borrow = items.lock().unwrap();
                             let pos = if i < 0 { borrow.len() as i64 + i } else { i } as usize;
                             if pos < borrow.len() {
                                 borrow[pos] = val;
                             }
                         }
                         (Value::Map(m), k) => {
-                            m.borrow_mut().insert(k.map_key(), val);
+                            m.lock().unwrap().insert(k.map_key(), val);
                         }
                         _ => {}
                     }
@@ -471,7 +470,7 @@ impl Vm {
                         args[i] = self.pop()?;
                     }
                     let cls_name = match &args[0] {
-                        Value::Object(o) => o.borrow().class_name.clone(),
+                        Value::Object(o) => o.lock().unwrap().class_name.clone(),
                         _ => return Err(format!("cannot call method '{}' on non-object", mname)),
                     };
                     let target = self
@@ -552,6 +551,42 @@ impl Vm {
                         _ => return Err("runtime error: attempted to call non-function value".to_string()),
                     }
                 }
+                OpCode::NewChan => {
+                    let cap = match self.pop()? {
+                        Value::Int(i) if i > 0 => i as usize,
+                        _ => 0,
+                    };
+                    self.stack.push(Value::Chan(ChanState::new(cap)));
+                }
+                OpCode::Spawn => {
+                    let target = inst.a;
+                    let cap_count = inst.b;
+                    let mut captures = vec![Value::Null; cap_count];
+                    for i in (0..cap_count).rev() {
+                        captures[i] = self.pop()?;
+                    }
+                    let task = TaskState::new();
+                    let task_clone = task.clone();
+                    let mod_clone = self.mod_.clone();
+                    std::thread::spawn(move || {
+                        let mut child = Vm::new(mod_clone);
+                        let local_count = child.mod_.functions[target].local_count;
+                        let mut locals = vec![Value::Null; local_count];
+                        for (i, c) in captures.into_iter().enumerate() {
+                            if i < locals.len() {
+                                locals[i] = c;
+                            }
+                        }
+                        child.frames.push(Frame {
+                            fn_idx: target,
+                            pc: 0,
+                            locals,
+                        });
+                        let res = child.run_loop();
+                        task_clone.complete(res);
+                    });
+                    self.stack.push(Value::Task(task));
+                }
                 OpCode::Return => {
                     let ret = self.pop().unwrap_or(Value::Null);
                     self.frames.pop();
@@ -601,68 +636,68 @@ impl Vm {
             "toString" => Ok(Value::Str(args.first().map(|v| v.to_string()).unwrap_or_default())),
             "len" => match args.first() {
                 Some(Value::Str(s)) => Ok(Value::Int(s.len() as i64)),
-                Some(Value::List(l)) => Ok(Value::Int(l.borrow().len() as i64)),
-                Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
+                Some(Value::List(l)) => Ok(Value::Int(l.lock().unwrap().len() as i64)),
+                Some(Value::Map(m)) => Ok(Value::Int(m.lock().unwrap().len() as i64)),
                 _ => Ok(Value::Int(0)),
             },
             "__list_Add" => {
                 if let Value::List(l) = &args[0] {
-                    l.borrow_mut().push(args[1].clone());
+                    l.lock().unwrap().push(args[1].clone());
                 }
                 Ok(Value::Null)
             }
             "__list_Len" => {
                 if let Value::List(l) = &args[0] {
-                    return Ok(Value::Int(l.borrow().len() as i64));
+                    return Ok(Value::Int(l.lock().unwrap().len() as i64));
                 }
                 Ok(Value::Int(0))
             }
             "__list_Pop" => {
                 if let Value::List(l) = &args[0] {
-                    return Ok(l.borrow_mut().pop().unwrap_or(Value::Null));
+                    return Ok(l.lock().unwrap().pop().unwrap_or(Value::Null));
                 }
                 Ok(Value::Null)
             }
             "__list_Clear" => {
                 if let Value::List(l) = &args[0] {
-                    l.borrow_mut().clear();
+                    l.lock().unwrap().clear();
                 }
                 Ok(Value::Null)
             }
             "__list_Contains" => {
                 if let Value::List(l) = &args[0] {
-                    return Ok(Value::Bool(l.borrow().iter().any(|x| x.equals(&args[1]))));
+                    return Ok(Value::Bool(l.lock().unwrap().iter().any(|x| x.equals(&args[1]))));
                 }
                 Ok(Value::Bool(false))
             }
             "__map_Set" => {
                 if let Value::Map(m) = &args[0] {
-                    m.borrow_mut().insert(args[1].map_key(), args[2].clone());
+                    m.lock().unwrap().insert(args[1].map_key(), args[2].clone());
                 }
                 Ok(Value::Null)
             }
             "__map_Get" => {
                 if let Value::Map(m) = &args[0] {
-                    return Ok(m.borrow().get(&args[1].map_key()).cloned().unwrap_or(Value::Null));
+                    return Ok(m.lock().unwrap().get(&args[1].map_key()).cloned().unwrap_or(Value::Null));
                 }
                 Ok(Value::Null)
             }
             "__map_ContainsKey" => {
                 if let Value::Map(m) = &args[0] {
-                    return Ok(Value::Bool(m.borrow().contains_key(&args[1].map_key())));
+                    return Ok(Value::Bool(m.lock().unwrap().contains_key(&args[1].map_key())));
                 }
                 Ok(Value::Bool(false))
             }
             "__map_Remove" => {
                 if let Value::Map(m) = &args[0] {
-                    return Ok(Value::Bool(m.borrow_mut().remove(&args[1].map_key()).is_some()));
+                    return Ok(Value::Bool(m.lock().unwrap().remove(&args[1].map_key()).is_some()));
                 }
                 Ok(Value::Bool(false))
             }
             "__map_Keys" => {
                 if let Value::Map(m) = &args[0] {
                     let keys: Vec<Value> = m
-                        .borrow()
+                        .lock().unwrap()
                         .keys()
                         .map(|k| {
                             if let Some(s) = k.strip_prefix("s:") {
@@ -674,9 +709,9 @@ impl Vm {
                             }
                         })
                         .collect();
-                    return Ok(Value::List(Rc::new(RefCell::new(keys))));
+                    return Ok(Value::List(Arc::new(Mutex::new(keys))));
                 }
-                Ok(Value::List(Rc::new(RefCell::new(Vec::new()))))
+                Ok(Value::List(Arc::new(Mutex::new(Vec::new()))))
             }
             "readFile" => {
                 let path = args[0].to_string();
@@ -716,7 +751,7 @@ impl Vm {
                     for e in rd.flatten() {
                         out.push(Value::Str(e.file_name().to_string_lossy().to_string()));
                     }
-                    Ok(Value::List(Rc::new(RefCell::new(out))))
+                    Ok(Value::List(Arc::new(Mutex::new(out))))
                 }
                 Err(e) => Ok(io_err_value(e)),
             },
@@ -753,7 +788,7 @@ impl Vm {
             }
             "args" => {
                 let items: Vec<Value> = std::env::args().skip(1).map(Value::Str).collect();
-                Ok(Value::List(Rc::new(RefCell::new(items))))
+                Ok(Value::List(Arc::new(Mutex::new(items))))
             }
             "getEnv" => match std::env::var(args[0].to_string()) {
                 Ok(v) => Ok(Value::Str(v)),
@@ -818,7 +853,7 @@ impl Vm {
                     .into_iter()
                     .map(Value::Str)
                     .collect();
-                Ok(Value::List(Rc::new(RefCell::new(items))))
+                Ok(Value::List(Arc::new(Mutex::new(items))))
             }
             "regexReplace" => Ok(Value::Str(crate::regex_mod::replace(
                 &args[0].to_string(),
@@ -830,7 +865,7 @@ impl Vm {
                     .into_iter()
                     .map(Value::Str)
                     .collect();
-                Ok(Value::List(Rc::new(RefCell::new(items))))
+                Ok(Value::List(Arc::new(Mutex::new(items))))
             }
             "sha256Hex" => Ok(Value::Str(crate::crypto::sha256_hex(args[0].to_string().as_bytes()))),
             "base64Encode" => Ok(Value::Str(crate::crypto::base64_encode(args[0].to_string().as_bytes()))),
@@ -875,7 +910,7 @@ impl Vm {
             }
             "__map_Len" => {
                 if let Value::Map(m) = &args[0] {
-                    return Ok(Value::Int(m.borrow().len() as i64));
+                    return Ok(Value::Int(m.lock().unwrap().len() as i64));
                 }
                 Ok(Value::Int(0))
             }
@@ -924,9 +959,29 @@ impl Vm {
             "__str_Split" => {
                 if let (Value::Str(s), Value::Str(sep)) = (&args[0], &args[1]) {
                     let parts = s.split(sep.as_str()).map(|p| Value::Str(p.to_string())).collect();
-                    return Ok(Value::List(Rc::new(RefCell::new(parts))));
+                    return Ok(Value::List(Arc::new(Mutex::new(parts))));
                 }
-                Ok(Value::List(Rc::new(RefCell::new(Vec::new()))))
+                Ok(Value::List(Arc::new(Mutex::new(Vec::new()))))
+            }
+            "__task_Await" => match args.first() {
+                Some(Value::Task(t)) => t.wait(),
+                _ => Ok(Value::Null),
+            },
+            "__chan_Send" => {
+                if let Some(Value::Chan(c)) = args.first() {
+                    c.send(args.get(1).cloned().unwrap_or(Value::Null));
+                }
+                Ok(Value::Null)
+            }
+            "__chan_Recv" => match args.first() {
+                Some(Value::Chan(c)) => Ok(c.recv().unwrap_or(Value::Null)),
+                _ => Ok(Value::Null),
+            },
+            "__chan_Close" => {
+                if let Some(Value::Chan(c)) = args.first() {
+                    c.close();
+                }
+                Ok(Value::Null)
             }
             other => Err(format!("runtime error: unknown native function '{}'", other)),
         }
