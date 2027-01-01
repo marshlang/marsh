@@ -17,7 +17,7 @@ interface IPrintable {
     string Format();
 }
 
-class Task(pub int Id, pub string Title, pub Priority Level) : IPrintable {
+class TaskItem(pub int Id, pub string Title, pub Priority Level) : IPrintable {
     priv bool done = false;
 
     pub bool IsDone() {
@@ -41,16 +41,16 @@ class Task(pub int Id, pub string Title, pub Priority Level) : IPrintable {
 }
 
 class TaskStore {
-    priv List<Task> tasks = [];
-    priv Map<int, Task> byId = {};
+    priv List<TaskItem> tasks = [];
+    priv Map<int, TaskItem> byId = {};
     priv int nextId = 1;
 
-    pub Task!TaskError Add(string rawTitle, Priority level) {
+    pub TaskItem!TaskError Add(string rawTitle, Priority level) {
         var title = rawTitle.Trim();
         if title.Len() == 0 {
             fail TaskError.EmptyTitle;
         }
-        var task = new Task(nextId, title, level);
+        var task = new TaskItem(nextId, title, level);
         tasks.Add(task);
         byId.Set(nextId, task);
         nextId++;
