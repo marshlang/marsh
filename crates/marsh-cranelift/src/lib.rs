@@ -1,9 +1,14 @@
 //! Native AOT backend for Marsh using Cranelift (`cranelift-object`).
 //!
-//! Phase 1 lowers top-level functions over `int`, `bool`, `float`, and static
-//! `string` literals (plus `if`/`else`, `while`, `for`, recursion, and
-//! `Console.WriteLine` runtime calls) directly to a native object file and
-//! links a standalone executable via the system C compiler (`cc`).
+//! Compiles Marsh Typed IR directly to native machine code and links a
+//! standalone executable via the system C compiler (`cc`).
+//!
+//! Supported features (Phase 2):
+//! - Top-level functions, recursion, locals, assignments, `if`/`else`, `while`, `for`
+//! - Primitives: `int`, `float`, `bool`, `char`, `string`, `enum` / `@error enum`
+//! - Classes, records, fields, `this`, primary constructors, and instance/static methods
+//! - Error handling: `T!E`, `fail`, `?`, `or err { ... }`, `or fallback`
+//! - Interpolated strings `$"..."` and `Console.Write/WriteLine/Error/ErrorLine`
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,29 +22,135 @@ use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use marsh_core::ir::{Block, Expr, ExprKind, FuncDef, Program, Stmt, Type};
+use marsh_core::ir::{Block, Expr, ExprKind, FuncDef, InterpPart, Param, Program, Stmt, Type};
+use marsh_frontend::ast::Visibility;
 use marsh_frontend::TokenKind;
 
 const RUNTIME_C: &str = r#"
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 
-void marsh_rt_println_int(int64_t v) {
-    printf("%lld\n", (long long)v);
+typedef struct {
+    int64_t type_id;
+    int64_t slot_count;
+    int64_t* slots;
+} MarshObj;
+
+static _Thread_local int64_t marsh_err_flag = 0;
+static _Thread_local int64_t marsh_err_val = 0;
+
+void marsh_rt_set_err(int64_t val) {
+    marsh_err_flag = 1;
+    marsh_err_val = val;
 }
 
-void marsh_rt_println_bool(int64_t v) {
-    puts(v ? "true" : "false");
+int64_t marsh_rt_has_err(void) {
+    return marsh_err_flag;
 }
 
-void marsh_rt_println_str(const char* s) {
-    puts(s ? s : "null");
+int64_t marsh_rt_take_err(void) {
+    marsh_err_flag = 0;
+    return marsh_err_val;
 }
 
-void marsh_rt_println_float(double v) {
-    printf("%g\n", v);
+int64_t marsh_rt_alloc_obj(int64_t type_id, int64_t slot_count) {
+    MarshObj* obj = (MarshObj*)malloc(sizeof(MarshObj));
+    obj->type_id = type_id;
+    obj->slot_count = slot_count;
+    obj->slots = slot_count > 0 ? (int64_t*)calloc((size_t)slot_count, sizeof(int64_t)) : NULL;
+    return (int64_t)(intptr_t)obj;
 }
+
+int64_t marsh_rt_get_field(int64_t obj_ptr, int64_t idx) {
+    MarshObj* obj = (MarshObj*)(intptr_t)obj_ptr;
+    if (!obj || idx < 0 || idx >= obj->slot_count) return 0;
+    return obj->slots[idx];
+}
+
+void marsh_rt_set_field(int64_t obj_ptr, int64_t idx, int64_t val) {
+    MarshObj* obj = (MarshObj*)(intptr_t)obj_ptr;
+    if (!obj || idx < 0 || idx >= obj->slot_count) return;
+    obj->slots[idx] = val;
+}
+
+int64_t marsh_rt_str_concat(int64_t a_ptr, int64_t b_ptr) {
+    const char* a = a_ptr ? (const char*)(intptr_t)a_ptr : "";
+    const char* b = b_ptr ? (const char*)(intptr_t)b_ptr : "";
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    char* out = (char*)malloc(la + lb + 1);
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb);
+    out[la + lb] = '\0';
+    return (int64_t)(intptr_t)out;
+}
+
+int64_t marsh_rt_int_to_str(int64_t v) {
+    char* buf = (char*)malloc(32);
+    snprintf(buf, 32, "%lld", (long long)v);
+    return (int64_t)(intptr_t)buf;
+}
+
+int64_t marsh_rt_bool_to_str(int64_t v) {
+    return (int64_t)(intptr_t)(v ? "true" : "false");
+}
+
+int64_t marsh_rt_float_to_str(double v) {
+    char* buf = (char*)malloc(64);
+    snprintf(buf, 64, "%g", v);
+    return (int64_t)(intptr_t)buf;
+}
+
+void marsh_rt_println_int(int64_t v) { printf("%lld\n", (long long)v); }
+void marsh_rt_println_bool(int64_t v) { puts(v ? "true" : "false"); }
+void marsh_rt_println_str(int64_t s) { puts(s ? (const char*)(intptr_t)s : "null"); }
+void marsh_rt_println_float(double v) { printf("%g\n", v); }
+
+void marsh_rt_print_int(int64_t v) { printf("%lld", (long long)v); }
+void marsh_rt_print_bool(int64_t v) { fputs(v ? "true" : "false", stdout); }
+void marsh_rt_print_str(int64_t s) { fputs(s ? (const char*)(intptr_t)s : "null", stdout); }
+void marsh_rt_print_float(double v) { printf("%g", v); }
+
+void marsh_rt_eprintln_int(int64_t v) { fprintf(stderr, "%lld\n", (long long)v); }
+void marsh_rt_eprintln_bool(int64_t v) { fprintf(stderr, "%s\n", v ? "true" : "false"); }
+void marsh_rt_eprintln_str(int64_t s) { fprintf(stderr, "%s\n", s ? (const char*)(intptr_t)s : "null"); }
+void marsh_rt_eprintln_float(double v) { fprintf(stderr, "%g\n", v); }
 "#;
+
+#[derive(Clone)]
+struct RtFuncs {
+    set_err: FuncId,
+    has_err: FuncId,
+    take_err: FuncId,
+    alloc_obj: FuncId,
+    get_field: FuncId,
+    set_field: FuncId,
+    str_concat: FuncId,
+    int_to_str: FuncId,
+    bool_to_str: FuncId,
+    float_to_str: FuncId,
+    println_int: FuncId,
+    println_bool: FuncId,
+    println_str: FuncId,
+    println_float: FuncId,
+    print_int: FuncId,
+    print_bool: FuncId,
+    print_str: FuncId,
+    print_float: FuncId,
+    eprintln_int: FuncId,
+    eprintln_bool: FuncId,
+    eprintln_str: FuncId,
+    eprintln_float: FuncId,
+}
+
+#[derive(Clone)]
+struct ClassLayout {
+    type_id: i64,
+    field_index: HashMap<String, usize>,
+    field_count: usize,
+}
 
 /// Compiles a type-checked Marsh `Program` into raw native object bytes (`.o`).
 pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
@@ -64,31 +175,105 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
     .map_err(|e| format!("cranelift object builder error: {}", e))?;
     let mut module = ObjectModule::new(obj_builder);
 
-    let rt_println_int = declare_rt_fn(&mut module, "marsh_rt_println_int", types::I64)?;
-    let rt_println_bool = declare_rt_fn(&mut module, "marsh_rt_println_bool", types::I64)?;
-    let rt_println_str = declare_rt_fn(&mut module, "marsh_rt_println_str", types::I64)?;
-    let rt_println_float = declare_rt_fn(&mut module, "marsh_rt_println_float", types::F64)?;
+    let rt = RtFuncs {
+        set_err: declare_rt(&mut module, "marsh_rt_set_err", &[types::I64], None)?,
+        has_err: declare_rt(&mut module, "marsh_rt_has_err", &[], Some(types::I64))?,
+        take_err: declare_rt(&mut module, "marsh_rt_take_err", &[], Some(types::I64))?,
+        alloc_obj: declare_rt(&mut module, "marsh_rt_alloc_obj", &[types::I64, types::I64], Some(types::I64))?,
+        get_field: declare_rt(&mut module, "marsh_rt_get_field", &[types::I64, types::I64], Some(types::I64))?,
+        set_field: declare_rt(&mut module, "marsh_rt_set_field", &[types::I64, types::I64, types::I64], None)?,
+        str_concat: declare_rt(&mut module, "marsh_rt_str_concat", &[types::I64, types::I64], Some(types::I64))?,
+        int_to_str: declare_rt(&mut module, "marsh_rt_int_to_str", &[types::I64], Some(types::I64))?,
+        bool_to_str: declare_rt(&mut module, "marsh_rt_bool_to_str", &[types::I64], Some(types::I64))?,
+        float_to_str: declare_rt(&mut module, "marsh_rt_float_to_str", &[types::F64], Some(types::I64))?,
+        println_int: declare_rt(&mut module, "marsh_rt_println_int", &[types::I64], None)?,
+        println_bool: declare_rt(&mut module, "marsh_rt_println_bool", &[types::I64], None)?,
+        println_str: declare_rt(&mut module, "marsh_rt_println_str", &[types::I64], None)?,
+        println_float: declare_rt(&mut module, "marsh_rt_println_float", &[types::F64], None)?,
+        print_int: declare_rt(&mut module, "marsh_rt_print_int", &[types::I64], None)?,
+        print_bool: declare_rt(&mut module, "marsh_rt_print_bool", &[types::I64], None)?,
+        print_str: declare_rt(&mut module, "marsh_rt_print_str", &[types::I64], None)?,
+        print_float: declare_rt(&mut module, "marsh_rt_print_float", &[types::F64], None)?,
+        eprintln_int: declare_rt(&mut module, "marsh_rt_eprintln_int", &[types::I64], None)?,
+        eprintln_bool: declare_rt(&mut module, "marsh_rt_eprintln_bool", &[types::I64], None)?,
+        eprintln_str: declare_rt(&mut module, "marsh_rt_eprintln_str", &[types::I64], None)?,
+        eprintln_float: declare_rt(&mut module, "marsh_rt_eprintln_float", &[types::F64], None)?,
+    };
+
+    // Build class layouts (including inherited fields).
+    let mut layouts = HashMap::new();
+    for (tid, cls_name) in prog.class_order.iter().enumerate() {
+        let mut field_names = Vec::new();
+        let mut cur = Some(cls_name.as_str());
+        while let Some(cn) = cur {
+            if let Some(c) = prog.classes.get(cn) {
+                for f in &c.fields {
+                    if !f.is_static && !field_names.contains(&f.name) {
+                        field_names.push(f.name.clone());
+                    }
+                }
+                cur = c.base.as_deref();
+            } else {
+                break;
+            }
+        }
+        let mut field_index = HashMap::new();
+        for (i, fname) in field_names.iter().enumerate() {
+            field_index.insert(fname.clone(), i);
+        }
+        layouts.insert(
+            cls_name.clone(),
+            ClassLayout {
+                type_id: tid as i64,
+                field_count: field_names.len(),
+                field_index,
+            },
+        );
+    }
 
     let mut compiler = AotCompiler {
         module: &mut module,
         funcs: HashMap::new(),
-        func_defs: HashMap::new(),
+        layouts,
         strings: HashMap::new(),
-        rt_println_int,
-        rt_println_bool,
-        rt_println_str,
-        rt_println_float,
+        rt,
+        cur_class: None,
     };
 
-    // Declare all user top-level functions first (supports forward calls & recursion).
+    // Declare class methods (skipping abstract/extern).
+    for cls_name in &prog.class_order {
+        let cls = &prog.classes[cls_name];
+        for m in &cls.methods {
+            if m.is_abstract || m.is_extern || m.body.is_none() {
+                continue;
+            }
+            let sym_name = format!("{}__{}", cls_name, m.name);
+            let mut sig = compiler.module.make_signature();
+            if !m.is_static {
+                sig.params.push(AbiParam::new(types::I64)); // this
+            }
+            for p in &m.params {
+                sig.params.push(AbiParam::new(cl_type(&p.ty)));
+            }
+            if let Some(rt) = cl_ret_type(&m.return_type) {
+                sig.returns.push(AbiParam::new(rt));
+            }
+            let fid = compiler
+                .module
+                .declare_function(&sym_name, Linkage::Export, &sig)
+                .map_err(|e| format!("declare '{}': {}", sym_name, e))?;
+            compiler.funcs.insert(sym_name, fid);
+        }
+    }
+
+    // Declare top-level functions.
     for name in &prog.func_order {
         let fd = &prog.functions[name];
         let mut sig = compiler.module.make_signature();
         for p in &fd.params {
             sig.params.push(AbiParam::new(cl_type(&p.ty)));
         }
-        let ret_ty = cl_ret_type(&fd.return_type);
-        if let Some(rt) = ret_ty {
+        if let Some(rt) = cl_ret_type(&fd.return_type) {
             sig.returns.push(AbiParam::new(rt));
         }
         let fid = compiler
@@ -96,10 +281,46 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
             .declare_function(name, Linkage::Export, &sig)
             .map_err(|e| format!("declare '{}': {}", name, e))?;
         compiler.funcs.insert(name.clone(), fid);
-        compiler.func_defs.insert(name.clone(), fd.clone());
     }
 
-    // Define each function body.
+    // Compile class methods.
+    for cls_name in &prog.class_order {
+        let cls = &prog.classes[cls_name];
+        compiler.cur_class = Some(cls_name.clone());
+        for m in &cls.methods {
+            if m.is_abstract || m.is_extern {
+                continue;
+            }
+            if let Some(ref body) = m.body {
+                let sym_name = format!("{}__{}", cls_name, m.name);
+                let mut params = Vec::new();
+                if !m.is_static {
+                    params.push(Param {
+                        name: "this".to_string(),
+                        ty: Type::Class(cls_name.clone()),
+                        is_this: true,
+                    });
+                }
+                params.extend(m.params.clone());
+                let fd = FuncDef {
+                    name: sym_name.clone(),
+                    module: String::new(),
+                    visibility: Visibility::Public,
+                    params,
+                    return_type: m.return_type.clone(),
+                    is_test: false,
+                    test_name: None,
+                    is_skip: false,
+                    skip_reason: None,
+                    body: body.clone(),
+                };
+                compiler.compile_func(&sym_name, &fd)?;
+            }
+        }
+    }
+    compiler.cur_class = None;
+
+    // Compile top-level functions.
     for name in &prog.func_order {
         let fd = prog.functions[name].clone();
         compiler.compile_func(name, &fd)?;
@@ -116,8 +337,12 @@ pub fn build_executable(prog: &Program, out_path: &Path) -> Result<(), String> {
     let obj_bytes = compile_to_object(prog)?;
     let tmp_dir = std::env::temp_dir();
     let pid = std::process::id();
-    let obj_path = tmp_dir.join(format!("marsh_aot_{}.o", pid));
-    let rt_path = tmp_dir.join(format!("marsh_aot_rt_{}.c", pid));
+    let stem = out_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out");
+    let obj_path = tmp_dir.join(format!("marsh_aot_{}_{}.o", pid, stem));
+    let rt_path = tmp_dir.join(format!("marsh_aot_rt_{}_{}.c", pid, stem));
 
     fs::write(&obj_path, &obj_bytes)
         .map_err(|e| format!("cannot write object file '{}': {}", obj_path.display(), e))?;
@@ -141,13 +366,19 @@ pub fn build_executable(prog: &Program, out_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn declare_rt_fn(
+fn declare_rt(
     module: &mut ObjectModule,
     name: &str,
-    arg_ty: cranelift_codegen::ir::Type,
+    params: &[cranelift_codegen::ir::Type],
+    ret: Option<cranelift_codegen::ir::Type>,
 ) -> Result<FuncId, String> {
     let mut sig = module.make_signature();
-    sig.params.push(AbiParam::new(arg_ty));
+    for &p in params {
+        sig.params.push(AbiParam::new(p));
+    }
+    if let Some(r) = ret {
+        sig.returns.push(AbiParam::new(r));
+    }
     module
         .declare_function(name, Linkage::Import, &sig)
         .map_err(|e| format!("declare runtime '{}': {}", name, e))
@@ -171,12 +402,10 @@ fn cl_ret_type(ty: &Type) -> Option<cranelift_codegen::ir::Type> {
 struct AotCompiler<'a> {
     module: &'a mut ObjectModule,
     funcs: HashMap<String, FuncId>,
-    func_defs: HashMap<String, FuncDef>,
+    layouts: HashMap<String, ClassLayout>,
     strings: HashMap<String, DataId>,
-    rt_println_int: FuncId,
-    rt_println_bool: FuncId,
-    rt_println_str: FuncId,
-    rt_println_float: FuncId,
+    rt: RtFuncs,
+    cur_class: Option<String>,
 }
 
 impl<'a> AotCompiler<'a> {
@@ -191,13 +420,52 @@ impl<'a> AotCompiler<'a> {
             .map_err(|e| format!("declare data: {}", e))?;
         let mut desc = DataDescription::new();
         let mut bytes = s.as_bytes().to_vec();
-        bytes.push(0); // NUL-terminated for C puts
+        bytes.push(0);
         desc.define(bytes.into_boxed_slice());
         self.module
             .define_data(id, &desc)
             .map_err(|e| format!("define data: {}", e))?;
         self.strings.insert(s.to_string(), id);
         Ok(id)
+    }
+
+    fn emit_zero(b: &mut FunctionBuilder, rt: Option<cranelift_codegen::ir::Type>) {
+        if let Some(t) = rt {
+            let z = if t == types::F64 {
+                b.ins().f64const(0.0)
+            } else {
+                b.ins().iconst(t, 0)
+            };
+            b.ins().return_(&[z]);
+        } else {
+            b.ins().return_(&[]);
+        }
+    }
+
+    fn value_to_str(
+        &mut self,
+        b: &mut FunctionBuilder,
+        val: cranelift_codegen::ir::Value,
+        ty: &Type,
+    ) -> cranelift_codegen::ir::Value {
+        match ty {
+            Type::String => val,
+            Type::Bool => {
+                let f = self.module.declare_func_in_func(self.rt.bool_to_str, b.func);
+                let call = b.ins().call(f, &[val]);
+                b.inst_results(call)[0]
+            }
+            Type::Float => {
+                let f = self.module.declare_func_in_func(self.rt.float_to_str, b.func);
+                let call = b.ins().call(f, &[val]);
+                b.inst_results(call)[0]
+            }
+            _ => {
+                let f = self.module.declare_func_in_func(self.rt.int_to_str, b.func);
+                let call = b.ins().call(f, &[val]);
+                b.inst_results(call)[0]
+            }
+        }
     }
 
     fn compile_func(&mut self, name: &str, fd: &FuncDef) -> Result<(), String> {
@@ -231,16 +499,7 @@ impl<'a> AotCompiler<'a> {
 
         let terminated = self.compile_block(&mut builder, &mut vars, &fd.body, ret_ty)?;
         if !terminated {
-            if let Some(rt) = ret_ty {
-                let z = if rt == types::F64 {
-                    builder.ins().f64const(0.0)
-                } else {
-                    builder.ins().iconst(rt, 0)
-                };
-                builder.ins().return_(&[z]);
-            } else {
-                builder.ins().return_(&[]);
-            }
+            Self::emit_zero(&mut builder, ret_ty);
         }
 
         builder.finalize(self.module.isa().frontend_config());
@@ -279,7 +538,7 @@ impl<'a> AotCompiler<'a> {
             Stmt::VarDecl { name, init, ty, .. } => {
                 let ct = cl_type(ty);
                 let val = if let Some(ref e) = init {
-                    self.compile_expr(b, vars, e)?
+                    self.compile_expr(b, vars, e, ret_ty)?
                 } else if ct == types::F64 {
                     b.ins().f64const(0.0)
                 } else {
@@ -290,39 +549,65 @@ impl<'a> AotCompiler<'a> {
                 vars.insert(name.clone(), (var, ct));
                 Ok(false)
             }
-            Stmt::Assign { target, op, value } => {
-                let ExprKind::VarRef(name) = &target.kind else {
-                    return Err("AOT Phase 1 supports variable assignments only".to_string());
-                };
-                let (var, ct) = *vars
-                    .get(name)
-                    .ok_or_else(|| format!("unknown variable '{}'", name))?;
-                let rhs = self.compile_expr(b, vars, value)?;
-                let new_val = if *op == TokenKind::Assign {
-                    rhs
-                } else {
-                    let lhs = b.use_var(var);
-                    let bin = match op {
-                        TokenKind::PlusEq => TokenKind::Plus,
-                        TokenKind::MinusEq => TokenKind::Minus,
-                        TokenKind::StarEq => TokenKind::Star,
-                        TokenKind::SlashEq => TokenKind::Slash,
-                        TokenKind::PercentEq => TokenKind::Percent,
-                        _ => TokenKind::Plus,
+            Stmt::Assign { target, op, value } => match &target.kind {
+                ExprKind::VarRef(name) => {
+                    let (var, ct) = *vars
+                        .get(name)
+                        .ok_or_else(|| format!("unknown variable '{}'", name))?;
+                    let rhs = self.compile_expr(b, vars, value, ret_ty)?;
+                    let new_val = if *op == TokenKind::Assign {
+                        rhs
+                    } else {
+                        let lhs = b.use_var(var);
+                        emit_binary(b, assign_to_bin(*op), lhs, rhs, ct)
                     };
-                    emit_binary(b, bin, lhs, rhs, ct)
-                };
-                b.def_var(var, new_val);
-                Ok(false)
-            }
+                    b.def_var(var, new_val);
+                    Ok(false)
+                }
+                ExprKind::FieldRef { object, name, .. } => {
+                    let (obj_ptr, owner_cls) = if let Some(ref obj) = object {
+                        let p = self.compile_expr(b, vars, obj, ret_ty)?;
+                        let cn = match &obj.ty {
+                            Type::Class(c) => c.clone(),
+                            _ => self.cur_class.clone().unwrap_or_default(),
+                        };
+                        (p, cn)
+                    } else {
+                        let (this_var, _) = *vars
+                            .get("this")
+                            .ok_or_else(|| "field assignment without 'this'".to_string())?;
+                        (b.use_var(this_var), self.cur_class.clone().unwrap_or_default())
+                    };
+                    let idx = self
+                        .layouts
+                        .get(&owner_cls)
+                        .and_then(|l| l.field_index.get(name))
+                        .copied()
+                        .ok_or_else(|| format!("unknown field '{}.{}'", owner_cls, name))?;
+                    let idx_v = b.ins().iconst(types::I64, idx as i64);
+                    let rhs = self.compile_expr(b, vars, value, ret_ty)?;
+                    let new_val = if *op == TokenKind::Assign {
+                        rhs
+                    } else {
+                        let gf = self.module.declare_func_in_func(self.rt.get_field, b.func);
+                        let call = b.ins().call(gf, &[obj_ptr, idx_v]);
+                        let lhs = b.inst_results(call)[0];
+                        emit_binary(b, assign_to_bin(*op), lhs, rhs, types::I64)
+                    };
+                    let sf = self.module.declare_func_in_func(self.rt.set_field, b.func);
+                    b.ins().call(sf, &[obj_ptr, idx_v, new_val]);
+                    Ok(false)
+                }
+                _ => Err("AOT Phase 2: unsupported assignment target".to_string()),
+            },
             Stmt::Expr(e) => {
-                let _ = self.compile_expr(b, vars, e)?;
+                let _ = self.compile_expr(b, vars, e, ret_ty)?;
                 Ok(false)
             }
             Stmt::Return(val) => {
                 if let Some(rt) = ret_ty {
                     let v = if let Some(ref e) = val {
-                        self.compile_expr(b, vars, e)?
+                        self.compile_expr(b, vars, e, ret_ty)?
                     } else if rt == types::F64 {
                         b.ins().f64const(0.0)
                     } else {
@@ -334,8 +619,19 @@ impl<'a> AotCompiler<'a> {
                 }
                 Ok(true)
             }
-            Stmt::If { cond, then_block, else_stmt } => {
-                let c = self.compile_expr(b, vars, cond)?;
+            Stmt::Fail(val) => {
+                let v = self.compile_expr(b, vars, val, ret_ty)?;
+                let se = self.module.declare_func_in_func(self.rt.set_err, b.func);
+                b.ins().call(se, &[v]);
+                Self::emit_zero(b, ret_ty);
+                Ok(true)
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_stmt,
+            } => {
+                let c = self.compile_expr(b, vars, cond, ret_ty)?;
                 let then_bb = b.create_block();
                 let else_bb = b.create_block();
                 let merge_bb = b.create_block();
@@ -370,7 +666,7 @@ impl<'a> AotCompiler<'a> {
                 b.ins().jump(header_bb, &[]);
 
                 b.switch_to_block(header_bb);
-                let c = self.compile_expr(b, vars, cond)?;
+                let c = self.compile_expr(b, vars, cond, ret_ty)?;
                 b.ins().brif(c, body_bb, &[], exit_bb, &[]);
 
                 b.switch_to_block(body_bb);
@@ -385,7 +681,12 @@ impl<'a> AotCompiler<'a> {
                 b.seal_block(exit_bb);
                 Ok(false)
             }
-            Stmt::For { init, cond, post, body } => {
+            Stmt::For {
+                init,
+                cond,
+                post,
+                body,
+            } => {
                 if let Some(ref i) = init {
                     self.compile_stmt(b, vars, i, ret_ty)?;
                 }
@@ -396,7 +697,7 @@ impl<'a> AotCompiler<'a> {
 
                 b.switch_to_block(header_bb);
                 if let Some(ref c_expr) = cond {
-                    let c = self.compile_expr(b, vars, c_expr)?;
+                    let c = self.compile_expr(b, vars, c_expr, ret_ty)?;
                     b.ins().brif(c, body_bb, &[], exit_bb, &[]);
                 } else {
                     b.ins().jump(body_bb, &[]);
@@ -417,7 +718,7 @@ impl<'a> AotCompiler<'a> {
                 b.seal_block(exit_bb);
                 Ok(false)
             }
-            other => Err(format!("AOT Phase 1 does not yet support statement: {:?}", other)),
+            other => Err(format!("AOT Phase 2 does not yet support statement: {:?}", other)),
         }
     }
 
@@ -426,6 +727,7 @@ impl<'a> AotCompiler<'a> {
         b: &mut FunctionBuilder,
         vars: &mut HashMap<String, (Variable, cranelift_codegen::ir::Type)>,
         ex: &Expr,
+        ret_ty: Option<cranelift_codegen::ir::Type>,
     ) -> Result<cranelift_codegen::ir::Value, String> {
         match &ex.kind {
             ExprKind::Int(v) => Ok(b.ins().iconst(types::I64, *v)),
@@ -433,10 +735,46 @@ impl<'a> AotCompiler<'a> {
             ExprKind::Float(v) => Ok(b.ins().f64const(*v)),
             ExprKind::Char(c) => Ok(b.ins().iconst(types::I64, *c as i64)),
             ExprKind::Null => Ok(b.ins().iconst(types::I64, 0)),
+            ExprKind::EnumVariant { ordinal, .. } => Ok(b.ins().iconst(types::I64, *ordinal as i64)),
+            ExprKind::This => {
+                let (v, _) = *vars.get("this").ok_or("use of 'this' outside method")?;
+                Ok(b.use_var(v))
+            }
             ExprKind::String(s) => {
                 let id = self.intern_string(s)?;
                 let gv = self.module.declare_data_in_func(id, b.func);
                 Ok(b.ins().symbol_value(types::I64, gv))
+            }
+            ExprKind::InterpString(parts) => {
+                let mut acc: Option<cranelift_codegen::ir::Value> = None;
+                for p in parts {
+                    let seg = match p {
+                        InterpPart::Text(t) => {
+                            let id = self.intern_string(t)?;
+                            let gv = self.module.declare_data_in_func(id, b.func);
+                            b.ins().symbol_value(types::I64, gv)
+                        }
+                        InterpPart::Expr(e) => {
+                            let v = self.compile_expr(b, vars, e, ret_ty)?;
+                            self.value_to_str(b, v, &e.ty)
+                        }
+                    };
+                    acc = Some(match acc {
+                        None => seg,
+                        Some(prev) => {
+                            let cf = self.module.declare_func_in_func(self.rt.str_concat, b.func);
+                            let call = b.ins().call(cf, &[prev, seg]);
+                            b.inst_results(call)[0]
+                        }
+                    });
+                }
+                if let Some(res) = acc {
+                    Ok(res)
+                } else {
+                    let id = self.intern_string("")?;
+                    let gv = self.module.declare_data_in_func(id, b.func);
+                    Ok(b.ins().symbol_value(types::I64, gv))
+                }
             }
             ExprKind::VarRef(name) => {
                 let (var, _) = *vars
@@ -444,8 +782,52 @@ impl<'a> AotCompiler<'a> {
                     .ok_or_else(|| format!("unknown variable '{}'", name))?;
                 Ok(b.use_var(var))
             }
+            ExprKind::New { class_name, args } => {
+                let layout = self
+                    .layouts
+                    .get(class_name)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown class '{}'", class_name))?;
+                let tid = b.ins().iconst(types::I64, layout.type_id);
+                let sc = b.ins().iconst(types::I64, layout.field_count as i64);
+                let af = self.module.declare_func_in_func(self.rt.alloc_obj, b.func);
+                let call = b.ins().call(af, &[tid, sc]);
+                let ptr = b.inst_results(call)[0];
+                for (i, a) in args.iter().enumerate() {
+                    let val = self.compile_expr(b, vars, a, ret_ty)?;
+                    let idx_v = b.ins().iconst(types::I64, i as i64);
+                    let sf = self.module.declare_func_in_func(self.rt.set_field, b.func);
+                    b.ins().call(sf, &[ptr, idx_v, val]);
+                }
+                Ok(ptr)
+            }
+            ExprKind::FieldRef { object, name, .. } => {
+                let (obj_ptr, owner_cls) = if let Some(ref obj) = object {
+                    let p = self.compile_expr(b, vars, obj, ret_ty)?;
+                    let cn = match &obj.ty {
+                        Type::Class(c) => c.clone(),
+                        _ => self.cur_class.clone().unwrap_or_default(),
+                    };
+                    (p, cn)
+                } else {
+                    let (this_var, _) = *vars
+                        .get("this")
+                        .ok_or_else(|| "field read without 'this'".to_string())?;
+                    (b.use_var(this_var), self.cur_class.clone().unwrap_or_default())
+                };
+                let idx = self
+                    .layouts
+                    .get(&owner_cls)
+                    .and_then(|l| l.field_index.get(name))
+                    .copied()
+                    .ok_or_else(|| format!("unknown field '{}.{}'", owner_cls, name))?;
+                let idx_v = b.ins().iconst(types::I64, idx as i64);
+                let gf = self.module.declare_func_in_func(self.rt.get_field, b.func);
+                let call = b.ins().call(gf, &[obj_ptr, idx_v]);
+                Ok(b.inst_results(call)[0])
+            }
             ExprKind::Unary { op, expr } => {
-                let v = self.compile_expr(b, vars, expr)?;
+                let v = self.compile_expr(b, vars, expr, ret_ty)?;
                 match op {
                     TokenKind::Minus => {
                         if ex.ty == Type::Float {
@@ -463,7 +845,7 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::IncDec { op, target, prefix } => {
                 let ExprKind::VarRef(name) = &target.kind else {
-                    return Err("AOT Phase 1 supports ++/-- on variables only".to_string());
+                    return Err("AOT Phase 2 supports ++/-- on variables only".to_string());
                 };
                 let (var, _) = *vars
                     .get(name)
@@ -478,39 +860,146 @@ impl<'a> AotCompiler<'a> {
                 Ok(if *prefix { new_val } else { old })
             }
             ExprKind::Binary { left, op, right } => {
-                let l = self.compile_expr(b, vars, left)?;
-                let r = self.compile_expr(b, vars, right)?;
+                let l = self.compile_expr(b, vars, left, ret_ty)?;
+                let r = self.compile_expr(b, vars, right, ret_ty)?;
                 let ct = cl_type(&left.ty);
                 Ok(emit_binary(b, *op, l, r, ct))
+            }
+            ExprKind::Propagate(inner) => {
+                let v = self.compile_expr(b, vars, inner, ret_ty)?;
+                let he = self.module.declare_func_in_func(self.rt.has_err, b.func);
+                let call = b.ins().call(he, &[]);
+                let flag = b.inst_results(call)[0];
+                let err_bb = b.create_block();
+                let ok_bb = b.create_block();
+                b.ins().brif(flag, err_bb, &[], ok_bb, &[]);
+
+                b.switch_to_block(err_bb);
+                b.seal_block(err_bb);
+                Self::emit_zero(b, ret_ty);
+
+                b.switch_to_block(ok_bb);
+                b.seal_block(ok_bb);
+                Ok(v)
+            }
+            ExprKind::Or {
+                expr,
+                fallback,
+                err_name,
+                handler,
+            } => {
+                let v = self.compile_expr(b, vars, expr, ret_ty)?;
+                let he = self.module.declare_func_in_func(self.rt.has_err, b.func);
+                let call = b.ins().call(he, &[]);
+                let flag = b.inst_results(call)[0];
+                let ct = cl_type(&ex.ty);
+                let err_bb = b.create_block();
+                let ok_bb = b.create_block();
+                let merge_bb = b.create_block();
+                b.append_block_param(merge_bb, ct);
+                b.ins().brif(flag, err_bb, &[], ok_bb, &[]);
+
+                b.switch_to_block(ok_bb);
+                b.seal_block(ok_bb);
+                b.ins().jump(merge_bb, &[v.into()]);
+
+                b.switch_to_block(err_bb);
+                b.seal_block(err_bb);
+                let te = self.module.declare_func_in_func(self.rt.take_err, b.func);
+                let ec = b.ins().call(te, &[]);
+                let err_val = b.inst_results(ec)[0];
+                if let Some(ref fb) = fallback {
+                    let fv = self.compile_expr(b, vars, fb, ret_ty)?;
+                    b.ins().jump(merge_bb, &[fv.into()]);
+                } else if let Some(ref h) = handler {
+                    if let Some(ref en) = err_name {
+                        let evar = b.declare_var(types::I64);
+                        b.def_var(evar, err_val);
+                        vars.insert(en.clone(), (evar, types::I64));
+                    }
+                    let term = self.compile_block(b, vars, h, ret_ty)?;
+                    if !term {
+                        let z = if ct == types::F64 {
+                            b.ins().f64const(0.0)
+                        } else {
+                            b.ins().iconst(ct, 0)
+                        };
+                        b.ins().jump(merge_bb, &[z.into()]);
+                    }
+                } else {
+                    let z = b.ins().iconst(ct, 0);
+                    b.ins().jump(merge_bb, &[z.into()]);
+                }
+
+                b.switch_to_block(merge_bb);
+                b.seal_block(merge_bb);
+                Ok(b.block_params(merge_bb)[0])
             }
             ExprKind::Call {
                 func_name,
                 is_native,
+                receiver,
+                method,
                 args,
                 ..
             } => {
                 let fname = func_name.as_deref().unwrap_or("");
-                if *is_native && fname == "system.console.writeLine" {
+                if *is_native {
                     if let Some(arg) = args.first() {
-                        let val = self.compile_expr(b, vars, arg)?;
-                        let rt_id = match arg.ty {
-                            Type::String => self.rt_println_str,
-                            Type::Bool => self.rt_println_bool,
-                            Type::Float => self.rt_println_float,
-                            _ => self.rt_println_int,
+                        let val = self.compile_expr(b, vars, arg, ret_ty)?;
+                        let rt_id = match (fname, &arg.ty) {
+                            ("system.console.writeLine", Type::String) => self.rt.println_str,
+                            ("system.console.writeLine", Type::Bool) => self.rt.println_bool,
+                            ("system.console.writeLine", Type::Float) => self.rt.println_float,
+                            ("system.console.writeLine", _) => self.rt.println_int,
+                            ("system.console.write", Type::String) => self.rt.print_str,
+                            ("system.console.write", Type::Bool) => self.rt.print_bool,
+                            ("system.console.write", Type::Float) => self.rt.print_float,
+                            ("system.console.write", _) => self.rt.print_int,
+                            ("system.console.errorLine", Type::String) => self.rt.eprintln_str,
+                            ("system.console.errorLine", Type::Bool) => self.rt.eprintln_bool,
+                            ("system.console.errorLine", Type::Float) => self.rt.eprintln_float,
+                            ("system.console.errorLine", _) => self.rt.eprintln_int,
+                            _ => return Err(format!("AOT Phase 2: unsupported native '{}'", fname)),
                         };
                         let callee = self.module.declare_func_in_func(rt_id, b.func);
                         b.ins().call(callee, &[val]);
                     }
                     return Ok(b.ins().iconst(types::I64, 0));
                 }
+
+                // Instance method call: receiver.Method(args...)
+                if let (Some(ref recv), Some(ref mname)) = (receiver, method) {
+                    let recv_ptr = self.compile_expr(b, vars, recv, ret_ty)?;
+                    let owner = match &recv.ty {
+                        Type::Class(c) => c.clone(),
+                        _ => self.cur_class.clone().unwrap_or_default(),
+                    };
+                    let key = format!("{}__{}", owner, mname);
+                    let fid = *self
+                        .funcs
+                        .get(&key)
+                        .ok_or_else(|| format!("AOT Phase 2: unsupported method '{}'", key))?;
+                    let mut arg_vals = vec![recv_ptr];
+                    for a in args {
+                        arg_vals.push(self.compile_expr(b, vars, a, ret_ty)?);
+                    }
+                    let callee = self.module.declare_func_in_func(fid, b.func);
+                    let call = b.ins().call(callee, &arg_vals);
+                    let results = b.inst_results(call);
+                    return Ok(results
+                        .first()
+                        .copied()
+                        .unwrap_or_else(|| b.ins().iconst(types::I64, 0)));
+                }
+
                 let fid = *self
                     .funcs
                     .get(fname)
-                    .ok_or_else(|| format!("AOT Phase 1: unsupported call '{}'", fname))?;
+                    .ok_or_else(|| format!("AOT Phase 2: unsupported call '{}'", fname))?;
                 let mut arg_vals = Vec::with_capacity(args.len());
                 for a in args {
-                    arg_vals.push(self.compile_expr(b, vars, a)?);
+                    arg_vals.push(self.compile_expr(b, vars, a, ret_ty)?);
                 }
                 let callee = self.module.declare_func_in_func(fid, b.func);
                 let call = b.ins().call(callee, &arg_vals);
@@ -526,7 +1015,7 @@ impl<'a> AotCompiler<'a> {
                 then_expr,
                 else_expr,
             } => {
-                let c = self.compile_expr(b, vars, cond)?;
+                let c = self.compile_expr(b, vars, cond, ret_ty)?;
                 let ct = cl_type(&ex.ty);
                 let then_bb = b.create_block();
                 let else_bb = b.create_block();
@@ -536,20 +1025,31 @@ impl<'a> AotCompiler<'a> {
 
                 b.switch_to_block(then_bb);
                 b.seal_block(then_bb);
-                let tv = self.compile_expr(b, vars, then_expr)?;
+                let tv = self.compile_expr(b, vars, then_expr, ret_ty)?;
                 b.ins().jump(merge_bb, &[tv.into()]);
 
                 b.switch_to_block(else_bb);
                 b.seal_block(else_bb);
-                let ev = self.compile_expr(b, vars, else_expr)?;
+                let ev = self.compile_expr(b, vars, else_expr, ret_ty)?;
                 b.ins().jump(merge_bb, &[ev.into()]);
 
                 b.switch_to_block(merge_bb);
                 b.seal_block(merge_bb);
                 Ok(b.block_params(merge_bb)[0])
             }
-            other => Err(format!("AOT Phase 1 does not yet support expr: {:?}", other)),
+            other => Err(format!("AOT Phase 2 does not yet support expr: {:?}", other)),
         }
+    }
+}
+
+fn assign_to_bin(op: TokenKind) -> TokenKind {
+    match op {
+        TokenKind::PlusEq => TokenKind::Plus,
+        TokenKind::MinusEq => TokenKind::Minus,
+        TokenKind::StarEq => TokenKind::Star,
+        TokenKind::SlashEq => TokenKind::Slash,
+        TokenKind::PercentEq => TokenKind::Percent,
+        _ => TokenKind::Plus,
     }
 }
 
