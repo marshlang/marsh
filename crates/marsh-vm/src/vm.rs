@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::bytecode::{ChanState, FieldDefault, Module, ObjectVal, OpCode, TaskState, Value};
+use crate::gc_bridge::VmGc;
 
 struct Frame {
     fn_idx: usize,
@@ -14,6 +15,7 @@ pub struct Vm {
     stack: Vec<Value>,
     frames: Vec<Frame>,
     statics: HashMap<String, Value>,
+    pub gc: VmGc,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     exited: bool,
@@ -27,10 +29,24 @@ impl Vm {
             stack: Vec::new(),
             frames: Vec::new(),
             statics: HashMap::new(),
+            gc: VmGc::new(),
             stdout: Vec::new(),
             stderr: Vec::new(),
             exited: false,
             exit_code: 0,
+        }
+    }
+
+    pub fn collect_gc(&mut self) -> marsh_gc::GcStats {
+        let locals_iter = self.frames.iter().flat_map(|f| f.locals.iter());
+        self.gc
+            .collect_from_roots(&self.stack, locals_iter, self.statics.values())
+    }
+
+    #[inline]
+    fn maybe_collect(&mut self) {
+        if self.gc.should_collect() {
+            let _ = self.collect_gc();
         }
     }
 
@@ -135,7 +151,10 @@ impl Vm {
                 }
                 OpCode::NewCell => {
                     let v = self.pop()?;
-                    self.stack.push(Value::Cell(Arc::new(Mutex::new(v))));
+                    let cell = Arc::new(Mutex::new(v));
+                    self.gc.track_cell(&cell);
+                    self.stack.push(Value::Cell(cell));
+                    self.maybe_collect();
                 }
                 OpCode::GetCell => {
                     let v = match &self.frames.last().unwrap().locals[inst.a] {
@@ -147,13 +166,18 @@ impl Vm {
                 OpCode::SetCell => {
                     let v = self.pop()?;
                     let frame = self.frames.last_mut().unwrap();
-                    match &frame.locals[inst.a] {
+                    let barrier = match &frame.locals[inst.a] {
                         Value::Cell(c) => {
-                            *c.lock().unwrap() = v;
+                            *c.lock().unwrap() = v.clone();
+                            Some((frame.locals[inst.a].clone(), v))
                         }
                         _ => {
                             frame.locals[inst.a] = v;
+                            None
                         }
+                    };
+                    if let Some((owner, val)) = barrier {
+                        self.gc.write_barrier(&owner, &val);
                     }
                 }
                 OpCode::NewObj => {
@@ -193,7 +217,9 @@ impl Vm {
                         is_record,
                         fields,
                     }));
+                    self.gc.track_object(&obj);
                     self.stack.push(Value::Object(obj));
+                    self.maybe_collect();
                 }
                 OpCode::GetField => {
                     let name = match &self.mod_.functions[fn_idx].constants[inst.a] {
@@ -216,8 +242,9 @@ impl Vm {
                     };
                     let val = self.pop()?;
                     let obj = self.pop()?;
-                    if let Value::Object(o) = obj {
-                        o.lock().unwrap().fields.insert(name, val);
+                    if let Value::Object(ref o) = obj {
+                        o.lock().unwrap().fields.insert(name, val.clone());
+                        self.gc.write_barrier(&obj, &val);
                     }
                 }
                 OpCode::GetStatic => {
@@ -242,7 +269,10 @@ impl Vm {
                     for i in (0..n).rev() {
                         items[i] = self.pop()?;
                     }
-                    self.stack.push(Value::List(Arc::new(Mutex::new(items))));
+                    let list = Arc::new(Mutex::new(items));
+                    self.gc.track_list(&list);
+                    self.stack.push(Value::List(list));
+                    self.maybe_collect();
                 }
                 OpCode::NewMap => {
                     let n = inst.a;
@@ -252,7 +282,10 @@ impl Vm {
                         let k = self.pop()?;
                         m.insert(k.map_key(), v);
                     }
-                    self.stack.push(Value::Map(Arc::new(Mutex::new(m))));
+                    let map = Arc::new(Mutex::new(m));
+                    self.gc.track_map(&map);
+                    self.stack.push(Value::Map(map));
+                    self.maybe_collect();
                 }
                 OpCode::NewTuple => {
                     let n = inst.a;
@@ -336,16 +369,19 @@ impl Vm {
                     let val = self.pop()?;
                     let idx = self.pop()?;
                     let obj = self.pop()?;
-                    match (obj, idx) {
+                    match (obj.clone(), idx) {
                         (Value::List(items), Value::Int(i)) => {
                             let mut borrow = items.lock().unwrap();
                             let pos = if i < 0 { borrow.len() as i64 + i } else { i } as usize;
                             if pos < borrow.len() {
-                                borrow[pos] = val;
+                                borrow[pos] = val.clone();
+                                drop(borrow);
+                                self.gc.write_barrier(&obj, &val);
                             }
                         }
                         (Value::Map(m), k) => {
-                            m.lock().unwrap().insert(k.map_key(), val);
+                            m.lock().unwrap().insert(k.map_key(), val.clone());
+                            self.gc.write_barrier(&obj, &val);
                         }
                         _ => {}
                     }

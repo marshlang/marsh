@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 marsh-core = { path = "../marsh-core" }
 marsh-frontend = { path = "../marsh-frontend" }
+marsh-gc = { path = "../marsh-gc" }

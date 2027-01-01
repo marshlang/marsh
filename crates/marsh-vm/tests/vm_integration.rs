@@ -336,3 +336,46 @@ int main() {
     assert_eq!(code, 0);
     assert_eq!(String::from_utf8_lossy(&vm.stdout), "sum=30\n1:a\n2:b\n");
 }
+
+#[test]
+fn vm_gc_collects_cyclic_objects() {
+    let tmp = std::env::temp_dir().join("marsh_vm_gc_cycle_test.mr");
+    let src = r#"
+class Node {
+    pub int Value = 0;
+    pub Node? Next = null;
+}
+
+void MakeCycle() {
+    var a = new Node();
+    var b = new Node();
+    a.Value = 1;
+    b.Value = 2;
+    a.Next = b;
+    b.Next = a;
+}
+
+int main() {
+    for var i = 0; i < 50; i++ {
+        MakeCycle();
+    }
+    return 0;
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+
+    let root = repo_root();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+    let mut vm = Vm::new(mod_);
+    let code = vm.run().expect("run");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(code, 0);
+    assert!(vm.gc.heap.live_count() >= 100, "expected cycles tracked before sweep");
+    let stats = vm.collect_gc();
+    assert!(stats.swept >= 100, "expected >= 100 cyclic nodes swept, got {:?}", stats);
+    assert_eq!(stats.live_after, 0);
+}
