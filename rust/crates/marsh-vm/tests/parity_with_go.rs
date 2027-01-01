@@ -148,9 +148,33 @@ fn http_get_and_post_round_trip() {
     let server = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept().expect("accept");
+            let mut data = Vec::new();
             let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).expect("read");
-            let req = String::from_utf8_lossy(&buf[..n]);
+            loop {
+                let n = stream.read(&mut buf).expect("read");
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buf[..n]);
+                if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&data[..pos]);
+                    let cl = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= pos + 4 + cl {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&data);
             let resp_body = if req.starts_with("POST ") {
                 req.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
             } else {
@@ -200,4 +224,37 @@ int main() {{
 
     assert_eq!(code, 0);
     assert_eq!(String::from_utf8_lossy(&vm.stdout), "hello-marsh|ping-pong\n");
+}
+
+#[test]
+fn runtime_error_includes_stack_trace_with_lines() {
+    let tmp = std::env::temp_dir().join("marsh_rust_trace_test.mr");
+    let src = r#"
+int boom() {
+    return 1 / 0;
+}
+
+int middle() {
+    return boom();
+}
+
+int main() {
+    return middle();
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+
+    let root = repo_root();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+    let mut vm = Vm::new(mod_);
+    let err = vm.run().expect_err("expected division by zero error");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(err.contains("stack trace:"), "missing stack trace: {}", err);
+    assert!(err.contains("at boom (line 3)"), "missing boom line 3: {}", err);
+    assert!(err.contains("at middle (line 7)"), "missing middle line 7: {}", err);
+    assert!(err.contains("at main (line 11)"), "missing main line 11: {}", err);
 }

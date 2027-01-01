@@ -49,7 +49,10 @@ impl Vm {
             pc: 0,
             locals: vec![Value::Null; local_count],
         });
-        let ret = self.run_loop()?;
+        let ret = match self.run_loop() {
+            Ok(v) => v,
+            Err(e) => return Err(self.format_runtime_error(&e)),
+        };
         if self.exited {
             return Ok(self.exit_code);
         }
@@ -58,6 +61,38 @@ impl Vm {
             Value::Error(e) => Err(format!("returned error: {}", e)),
             _ => Ok(0),
         }
+    }
+
+    fn format_runtime_error(&self, msg: &str) -> String {
+        if msg.contains("\nstack trace:") {
+            return msg.to_string();
+        }
+        let mut out = if msg.starts_with("runtime error:") {
+            msg.to_string()
+        } else {
+            format!("runtime error: {}", msg)
+        };
+        if let Some(top) = self.frames.last() {
+            let pc = top.pc.saturating_sub(1);
+            let line = self.mod_.functions[top.fn_idx].lines.get(pc).copied().unwrap_or(0);
+            if line > 0 {
+                out = format!("line {}: {}", line, out);
+            }
+        }
+        if !self.frames.is_empty() {
+            out.push_str("\nstack trace:");
+            for f in self.frames.iter().rev() {
+                let fi = &self.mod_.functions[f.fn_idx];
+                let pc = f.pc.saturating_sub(1);
+                let line = fi.lines.get(pc).copied().unwrap_or(0);
+                if line > 0 {
+                    out.push_str(&format!("\n  at {} (line {})", fi.name, line));
+                } else {
+                    out.push_str(&format!("\n  at {} (pc {})", fi.name, pc));
+                }
+            }
+        }
+        out
     }
 
     fn pop(&mut self) -> Result<Value, String> {
@@ -355,7 +390,12 @@ impl Vm {
                     let b = self.pop()?;
                     let a = self.pop()?;
                     let res = match (a, b) {
-                        (Value::Int(x), Value::Int(y)) => Value::Int(x / y),
+                        (Value::Int(x), Value::Int(y)) => {
+                            if y == 0 {
+                                return Err("division by zero".to_string());
+                            }
+                            Value::Int(x / y)
+                        }
                         (Value::Float(x), Value::Float(y)) => Value::Float(x / y),
                         (Value::Int(x), Value::Float(y)) => Value::Float(x as f64 / y),
                         (Value::Float(x), Value::Int(y)) => Value::Float(x / y as f64),
@@ -367,7 +407,12 @@ impl Vm {
                     let b = self.pop()?;
                     let a = self.pop()?;
                     match (a, b) {
-                        (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x % y)),
+                        (Value::Int(x), Value::Int(y)) => {
+                            if y == 0 {
+                                return Err("modulo by zero".to_string());
+                            }
+                            self.stack.push(Value::Int(x % y));
+                        }
                         _ => self.stack.push(Value::Int(0)),
                     }
                 }

@@ -260,10 +260,11 @@ pub fn encode(mod_: &Module) -> Result<Vec<u8>, String> {
         w.opt_str(&f.skip_reason);
 
         w.u32(f.code.len() as u32);
-        for inst in &f.code {
+        for (idx, inst) in f.code.iter().enumerate() {
             w.u8(opcode_to_u8(inst.op));
             w.u64(inst.a as u64);
             w.u64(inst.b as u64);
+            w.u32(f.lines.get(idx).copied().unwrap_or(0) as u32);
         }
 
         w.u32(f.constants.len() as u32);
@@ -392,11 +393,14 @@ pub fn decode(data: &[u8]) -> Result<Module, String> {
 
         let code_len = r.u32()? as usize;
         let mut code = Vec::with_capacity(code_len);
+        let mut lines = Vec::with_capacity(code_len);
         for _ in 0..code_len {
             let op = opcode_from_u8(r.u8()?)?;
             let a = r.u64()? as usize;
             let b = r.u64()? as usize;
+            let line = r.u32()? as usize;
             code.push(Instruction::new(op, a, b));
+            lines.push(line);
         }
 
         let const_len = r.u32()? as usize;
@@ -434,6 +438,7 @@ pub fn decode(data: &[u8]) -> Result<Module, String> {
             is_skip,
             skip_reason,
             code,
+            lines,
             constants,
         });
     }

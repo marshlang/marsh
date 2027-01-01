@@ -290,6 +290,7 @@ pub struct FuncInfo {
     pub is_skip: bool,
     pub skip_reason: Option<String>,
     pub code: Vec<Instruction>,
+    pub lines: Vec<usize>,
     pub constants: Vec<Value>,
 }
 
@@ -301,8 +302,13 @@ impl FuncInfo {
     }
 
     pub fn emit(&mut self, op: OpCode, a: usize, b: usize) -> usize {
+        self.emit_line(op, a, b, 0)
+    }
+
+    pub fn emit_line(&mut self, op: OpCode, a: usize, b: usize, line: usize) -> usize {
         let idx = self.code.len();
         self.code.push(Instruction::new(op, a, b));
+        self.lines.push(line);
         idx
     }
 

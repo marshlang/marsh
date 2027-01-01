@@ -65,6 +65,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                 is_skip: false,
                 skip_reason: None,
                 code: Vec::new(),
+                lines: Vec::new(),
                 constants: Vec::new(),
             });
             mod_.func_index.insert(full_name, idx);
@@ -95,6 +96,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
             is_skip: fn_def.is_skip,
             skip_reason: fn_def.skip_reason.clone(),
             code: Vec::new(),
+            lines: Vec::new(),
             constants: Vec::new(),
         });
         mod_.func_index.insert(fn_def.name.clone(), idx);
@@ -131,6 +133,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                         is_skip: false,
                         skip_reason: None,
                         code: Vec::new(),
+                lines: Vec::new(),
                         constants: Vec::new(),
                     },
                 );
@@ -166,6 +169,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                 is_skip: false,
                 skip_reason: None,
                 code: Vec::new(),
+                lines: Vec::new(),
                 constants: Vec::new(),
             },
         );
@@ -547,6 +551,20 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn compile_expr(&mut self, fi: &mut FuncInfo, ex: &Expr) -> Result<(), String> {
+        let start = fi.lines.len();
+        let line = ex.span.line;
+        self.compile_expr_inner(fi, ex)?;
+        if line > 0 {
+            for l in &mut fi.lines[start..] {
+                if *l == 0 {
+                    *l = line;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_expr_inner(&mut self, fi: &mut FuncInfo, ex: &Expr) -> Result<(), String> {
         match &ex.kind {
             ExprKind::Int(v) => {
                 let c = fi.add_const(Value::Int(*v));
@@ -907,6 +925,7 @@ impl<'a> FnCompiler<'a> {
                     is_skip: false,
                     skip_reason: None,
                     code: Vec::new(),
+                lines: Vec::new(),
                     constants: Vec::new(),
                 };
                 lc.wrap_param_cells(&mut lfi, &already_cells);
@@ -956,6 +975,7 @@ impl<'a> FnCompiler<'a> {
                     is_skip: false,
                     skip_reason: None,
                     code: Vec::new(),
+                lines: Vec::new(),
                     constants: Vec::new(),
                 };
                 if let Some(ref e) = expr {
