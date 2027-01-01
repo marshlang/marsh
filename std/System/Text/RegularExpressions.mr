@@ -1,0 +1,16 @@
+pub class Regex {
+    @native("regexIsMatch")
+    pub static extern bool IsMatch(string pattern, string input);
+
+    @native("regexFind")
+    pub static extern string? Find(string pattern, string input);
+
+    @native("regexFindAll")
+    pub static extern List<string> FindAll(string pattern, string input);
+
+    @native("regexReplace")
+    pub static extern string Replace(string pattern, string input, string replacement);
+
+    @native("regexSplit")
+    pub static extern List<string> Split(string pattern, string input);
+}

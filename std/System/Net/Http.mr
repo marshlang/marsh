@@ -1,0 +1,13 @@
+@error
+pub enum HttpError {
+    InvalidUrl,
+    RequestFailed
+}
+
+pub class HttpClient {
+    @native("httpGet")
+    pub static extern string!HttpError Get(string url);
+
+    @native("httpPost")
+    pub static extern string!HttpError Post(string url, string contentType, string body);
+}

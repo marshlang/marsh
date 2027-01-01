@@ -78,6 +78,9 @@ var stdModules = []string{
 	"System.Math",
 	"System.Text",
 	"System.Text.Json",
+	"System.Text.RegularExpressions",
+	"System.Net.Http",
+	"System.Security.Cryptography",
 	"System.Collections",
 	"System.Testing",
 }
