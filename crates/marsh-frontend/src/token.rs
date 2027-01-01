@@ -60,6 +60,7 @@ pub enum TokenKind {
     Virtual,
     Override,
     Static,
+    Readonly,
     Extern,
     New,
     Var,
@@ -144,6 +145,7 @@ impl TokenKind {
             "virtual" => TokenKind::Virtual,
             "override" => TokenKind::Override,
             "static" => TokenKind::Static,
+            "readonly" => TokenKind::Readonly,
             "extern" => TokenKind::Extern,
             "new" => TokenKind::New,
             "var" => TokenKind::Var,
@@ -188,6 +190,7 @@ impl TokenKind {
                 | TokenKind::Virtual
                 | TokenKind::Override
                 | TokenKind::Static
+                | TokenKind::Readonly
                 | TokenKind::Extern
                 | TokenKind::New
                 | TokenKind::Var

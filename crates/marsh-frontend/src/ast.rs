@@ -82,6 +82,7 @@ pub struct FieldDecl {
     pub span: Span,
     pub visibility: Visibility,
     pub is_static: bool,
+    pub is_readonly: bool,
     pub ty: TypeRef,
     pub name: String,
     pub init: Option<Expr>,

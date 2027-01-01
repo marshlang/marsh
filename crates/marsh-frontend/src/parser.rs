@@ -554,6 +554,7 @@ impl Parser {
             }
             let (mvis, _) = self.parse_visibility();
             let is_static = self.match_tok(TokenKind::Static);
+            let is_readonly = self.match_tok(TokenKind::Readonly);
             let mut is_extern = self.match_tok(TokenKind::Extern);
             let is_abstract = self.match_tok(TokenKind::Abstract);
             let is_virtual = self.match_tok(TokenKind::Virtual);
@@ -687,6 +688,7 @@ impl Parser {
                 span: mspan,
                 visibility: mvis,
                 is_static,
+                is_readonly,
                 ty: member_type,
                 name: member_name,
                 init,

@@ -114,6 +114,7 @@ pub struct FieldDef {
     pub ty: Type,
     pub visibility: Visibility,
     pub is_static: bool,
+    pub is_readonly: bool,
     pub init: Option<Expr>,
 }
 

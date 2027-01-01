@@ -1287,6 +1287,7 @@ fn is_keyword(k: TokenKind) -> bool {
             | TokenKind::Priv
             | TokenKind::Prot
             | TokenKind::Static
+            | TokenKind::Readonly
             | TokenKind::Abstract
             | TokenKind::Virtual
             | TokenKind::Override

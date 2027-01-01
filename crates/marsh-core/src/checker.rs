@@ -314,6 +314,7 @@ impl Checker {
                 ty,
                 visibility: p.visibility.unwrap_or(Visibility::Public),
                 is_static: false,
+                is_readonly: d.is_record,
                 init: None,
             });
         }
@@ -327,6 +328,7 @@ impl Checker {
                 ty,
                 visibility: f.visibility,
                 is_static: f.is_static,
+                is_readonly: f.is_readonly,
                 init,
             });
         }
@@ -341,6 +343,7 @@ impl Checker {
                     ty,
                     visibility: pr.visibility,
                     is_static: false,
+                    is_readonly: false,
                     init,
                 });
             }
@@ -561,6 +564,34 @@ impl Checker {
             ast::Stmt::Assign { target, op, value, .. } => {
                 let t = self.check_expr(target, sc);
                 let v = self.check_expr(value, sc);
+                match &t.kind {
+                    ExprKind::FieldRef { object, name, .. } => {
+                        let owner = match object {
+                            Some(obj) => match &obj.ty {
+                                Type::Class(cn) => Some(cn.clone()),
+                                _ => None,
+                            },
+                            None => self.cur_class.clone(),
+                        };
+                        if let Some(cn) = owner {
+                            if self.lookup_field(&cn, name).map(|f| f.is_readonly).unwrap_or(false) {
+                                self.add_error(
+                                    &t.span,
+                                    format!("cannot assign to readonly field '{}.{}'", cn, name),
+                                );
+                            }
+                        }
+                    }
+                    ExprKind::StaticFieldRef { owner, name } => {
+                        if self.lookup_field(owner, name).map(|f| f.is_readonly).unwrap_or(false) {
+                            self.add_error(
+                                &t.span,
+                                format!("cannot assign to readonly field '{}.{}'", owner, name),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
                 Stmt::Assign { target: t, op: *op, value: v }
             }
             ast::Stmt::Expr { expr, .. } => Stmt::Expr(self.check_expr(expr, sc)),

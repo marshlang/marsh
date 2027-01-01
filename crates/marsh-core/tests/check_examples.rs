@@ -38,3 +38,28 @@ fn catches_type_error_on_bad_return() {
     let _ = std::fs::remove_file(&tmp);
     assert!(!errs.is_empty(), "expected type error for returning string from int main()");
 }
+
+#[test]
+fn rejects_assignment_to_readonly_field() {
+    let root = repo_root();
+    let tmp = std::env::temp_dir().join("marsh_core_readonly.mr");
+    let src = r#"
+class User {
+    pub readonly string Id = "u1";
+}
+int main() {
+    var u = new User();
+    u.Id = "u2";
+    return 0;
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load temp file");
+    let (_prog, errs) = Checker::new().check_program(&loaded);
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        errs.iter().any(|e| e.message.contains("cannot assign to readonly field 'User.Id'")),
+        "expected readonly error, got: {:?}",
+        errs
+    );
+}

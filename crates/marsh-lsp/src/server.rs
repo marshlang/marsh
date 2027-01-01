@@ -11,7 +11,7 @@ use crate::rpc::{read_message, write_message};
 
 const KEYWORDS: &[&str] = &[
     "use", "as", "class", "record", "interface", "enum", "error", "pub", "priv", "static",
-    "abstract", "virtual", "override", "extern", "new", "this", "base", "get", "set", "var",
+    "readonly", "abstract", "virtual", "override", "extern", "new", "this", "base", "get", "set", "var",
     "if", "else", "while", "for", "foreach", "in", "return", "fail", "or", "defer", "break",
     "continue", "match", "is", "spawn", "true", "false", "null", "void", "bool", "int", "float",
     "char", "string", "any",
