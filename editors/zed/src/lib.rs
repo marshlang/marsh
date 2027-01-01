@@ -14,7 +14,7 @@ impl zed::Extension for MarshExtension {
     ) -> Result<zed::Command> {
         let path = worktree
             .which("marshd")
-            .ok_or_else(|| "marshd not found in PATH (install with: cargo build --release --manifest-path rust/Cargo.toml --bin marshd && cp rust/target/release/marshd ~/.local/bin/marshd)".to_string())?;
+            .ok_or_else(|| "marshd not found in PATH (install with: cargo build --release --bin marshd && cp target/release/marshd ~/.local/bin/marshd)".to_string())?;
 
         Ok(zed::Command {
             command: path,

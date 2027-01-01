@@ -5,7 +5,7 @@ use marsh_core::{load_file, Checker};
 use marsh_vm::{bundle, compile, decode, encode, Vm};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn run_rust_vm(example_rel: &str) -> (i64, String, String) {

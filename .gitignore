@@ -1,5 +1,5 @@
 editors/zed/target/
 editors/zed/extension.wasm
 editors/zed/grammars/
-rust/target/
+target/
 *.mrb

@@ -19,7 +19,7 @@ fn collect_mr_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn parses_all_repo_mr_files_cleanly() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     for sub in ["std", "examples", "tests"] {
         collect_mr_files(&repo_root.join(sub), &mut files);

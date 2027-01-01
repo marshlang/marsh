@@ -17,12 +17,12 @@ Repository guidelines for **Marsh**.
 
 ## Project Overview
 - **Marsh** is a lightweight, fast-compiling, C#-inspired object-oriented programming language with explicit, Zap-style error handling.
-- The compiler, bytecode VM, CLI, and LSP (`marshd`) toolchain are written in **Rust** (`rust/`).
+- The compiler, bytecode VM, CLI, and LSP (`marshd`) toolchain are written in **Rust**.
 
 ## Architecture Guidelines
 - Maintain a clean shared frontend pipeline:
   `Source -> Lexer -> Parser -> AST -> Typechecker -> Typed IR`
-- Crates under `rust/crates/`:
+- Crates under `crates/`:
   - `marsh-frontend` (lexer, AST, parser)
   - `marsh-core` (module loader with overlays, Typed IR, typechecker, generics)
   - `marsh-vm` (bytecode compiler, VM, `.mrb` codec, `--contained` bundler, crypto, regex, HTTP)
@@ -36,6 +36,6 @@ Repository guidelines for **Marsh**.
 ## Coding Standards
 - Write simple, idiomatic Rust with minimal (ideally zero) external dependencies.
 - Prefer clarity, predictable performance, and fast compilation over clever abstractions.
-- Run `cargo test --manifest-path rust/Cargo.toml` before committing Rust code changes.
-- Whenever the compiler/VM/LSP (`rust/`) or standard library (`std/`) changes, keep the installed binaries and stdlib in `PATH` up to date:
-  `cargo build --release --manifest-path rust/Cargo.toml && cp rust/target/release/marsh ~/.local/bin/marsh.new && mv ~/.local/bin/marsh.new ~/.local/bin/marsh && cp rust/target/release/marshd ~/.local/bin/marshd.new && mv ~/.local/bin/marshd.new ~/.local/bin/marshd && rm -rf ~/.local/bin/std && cp -r std ~/.local/bin/std`
+- Run `cargo test` before committing Rust code changes.
+- Whenever the compiler/VM/LSP (`crates/`) or standard library (`std/`) changes, keep the installed binaries and stdlib in `PATH` up to date:
+  `cargo build --release && cp target/release/marsh ~/.local/bin/marsh.new && mv ~/.local/bin/marsh.new ~/.local/bin/marsh && cp target/release/marshd ~/.local/bin/marshd.new && mv ~/.local/bin/marshd.new ~/.local/bin/marshd && rm -rf ~/.local/bin/std && cp -r std ~/.local/bin/std`
