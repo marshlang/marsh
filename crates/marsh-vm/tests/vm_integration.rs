@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use marsh_core::{load_file, Checker};
 use marsh_vm::{bundle, compile, decode, encode, Vm};
@@ -8,7 +7,7 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn run_rust_vm(example_rel: &str) -> (i64, String, String) {
+fn run_example(example_rel: &str) -> (i64, String, String) {
     let root = repo_root();
     let loaded = load_file(&root.join(example_rel), Some(&root.join("std"))).expect("load");
     let (prog, errs) = Checker::new().check_program(&loaded);
@@ -23,50 +22,56 @@ fn run_rust_vm(example_rel: &str) -> (i64, String, String) {
     )
 }
 
-fn run_go_vm(example_rel: &str) -> (i32, String, String) {
-    let root = repo_root();
-    let out = Command::new("marsh")
-        .arg("run")
-        .arg(root.join(example_rel))
-        .output()
-        .expect("run Go reference marsh");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    )
+#[test]
+fn checkout_example_output() {
+    let (code, out, err) = run_example("examples/checkout.mr");
+    assert_eq!(code, 0);
+    assert_eq!(err, "");
+    assert_eq!(out, "Order reserved. Left: 5\nRemaining=5, Fallback=0\n");
 }
 
 #[test]
-fn checkout_matches_go_vm_byte_for_byte() {
-    let (rust_code, rust_out, rust_err) = run_rust_vm("examples/checkout.mr");
-    let (go_code, go_out, go_err) = run_go_vm("examples/checkout.mr");
-    assert_eq!(rust_code as i32, go_code);
-    assert_eq!(rust_out, go_out);
-    assert_eq!(rust_err, go_err);
+fn task_manager_example_output() {
+    let (code, out, err) = run_example("examples/task_manager.mr");
+    assert_eq!(code, 0);
+    assert_eq!(err, "");
+    assert_eq!(
+        out,
+        "\
+Validation ok: empty title rejected
+Validation ok: double-complete rejected
+[x] #1 (Priority.High) Write lexer
+[ ] #2 (Priority.Medium) Design GC
+Done: 1/2
+"
+    );
 }
 
 #[test]
-fn task_manager_matches_go_vm_byte_for_byte() {
-    let (rust_code, rust_out, rust_err) = run_rust_vm("examples/task_manager.mr");
-    let (go_code, go_out, go_err) = run_go_vm("examples/task_manager.mr");
-    assert_eq!(rust_code as i32, go_code);
-    assert_eq!(rust_out, go_out);
-    assert_eq!(rust_err, go_err);
+fn notes_app_example_output() {
+    let (code, out, err) = run_example("examples/notes_app.mr");
+    assert_eq!(code, 0);
+    assert_eq!(err, "");
+    assert_eq!(
+        out,
+        "\
+Validation ok: NoteError.EmptyTitle
+Notebook (small): 1/3 done, latest=#3
+Pending (2): [Test JSON round-trip, Ship v0.1]
+Pattern bound: [ ] #2 (json) Test JSON round-trip
+Same meta: true
+Seed project: Marsh
+JSON round-trip[2]: Ship v0.1 (total items=3)
+Workers: worker-0,worker-1,worker-2
+First two count: 2, third id: 3
+== done ==
+"
+    );
 }
 
 #[test]
-fn notes_app_matches_go_vm_byte_for_byte() {
-    let (rust_code, rust_out, rust_err) = run_rust_vm("examples/notes_app.mr");
-    let (go_code, go_out, go_err) = run_go_vm("examples/notes_app.mr");
-    assert_eq!(rust_code as i32, go_code);
-    assert_eq!(rust_out, go_out);
-    assert_eq!(rust_err, go_err);
-}
-
-#[test]
-fn spawn_and_chan_matches_go_vm_byte_for_byte() {
-    let tmp = std::env::temp_dir().join("marsh_rust_spawn_parity.mr");
+fn spawn_and_chan_execution() {
+    let tmp = std::env::temp_dir().join("marsh_vm_spawn_test.mr");
     let src = r#"
 use System.Console;
 
@@ -100,14 +105,11 @@ int main() {
     assert!(errs.is_empty(), "type errors: {:?}", errs);
     let mod_ = compile(&prog).expect("compile");
     let mut vm = Vm::new(mod_);
-    let rust_code = vm.run().expect("run");
-    let rust_out = String::from_utf8_lossy(&vm.stdout).to_string();
-
-    let go = Command::new("marsh").arg("run").arg(&tmp).output().expect("go marsh");
+    let code = vm.run().expect("run");
     let _ = std::fs::remove_file(&tmp);
 
-    assert_eq!(rust_code as i32, go.status.code().unwrap_or(-1));
-    assert_eq!(rust_out, String::from_utf8_lossy(&go.stdout).to_string());
+    assert_eq!(code, 0);
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), "job=42\nsum=30\n");
 }
 
 #[test]
@@ -122,13 +124,12 @@ fn mrb_codec_and_bundle_round_trip() {
     let decoded = decode(&bytes).expect("decode");
     let mut vm = Vm::new(decoded);
     let code = vm.run().expect("run decoded");
-    let rust_out = String::from_utf8_lossy(&vm.stdout).to_string();
-    let (go_code, go_out, _) = run_go_vm("examples/notes_app.mr");
-    assert_eq!(code as i32, go_code);
-    assert_eq!(rust_out, go_out);
+    assert_eq!(code, 0);
+    let (_, expected_out, _) = run_example("examples/notes_app.mr");
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), expected_out);
 
-    let runner = std::env::temp_dir().join("marsh_rust_bundle_runner_test");
-    let out = std::env::temp_dir().join("marsh_rust_bundle_out_test");
+    let runner = std::env::temp_dir().join("marsh_vm_bundle_runner_test");
+    let out = std::env::temp_dir().join("marsh_vm_bundle_out_test");
     std::fs::write(&runner, b"FAKE_RUNNER_BYTES").unwrap();
     bundle::write(&runner, &out, &bytes).expect("bundle write");
     let embedded = bundle::read_embedded(&out).expect("bundle read").expect("has embedded");
@@ -189,7 +190,7 @@ fn http_get_and_post_round_trip() {
         }
     });
 
-    let tmp = std::env::temp_dir().join("marsh_rust_http_test.mr");
+    let tmp = std::env::temp_dir().join("marsh_vm_http_test.mr");
     let src = format!(
         r#"
 use System.Console;
@@ -228,7 +229,7 @@ int main() {{
 
 #[test]
 fn runtime_error_includes_stack_trace_with_lines() {
-    let tmp = std::env::temp_dir().join("marsh_rust_trace_test.mr");
+    let tmp = std::env::temp_dir().join("marsh_vm_trace_test.mr");
     let src = r#"
 int boom() {
     return 1 / 0;
