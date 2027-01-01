@@ -1107,9 +1107,9 @@ impl Parser {
                 };
                 continue;
             }
-            if self.peek().kind == TokenKind::DotDot && 5 >= min_prec {
+            if self.peek().kind == TokenKind::DotDot && 2 >= min_prec {
                 let sp = self.advance().span;
-                let end = self.parse_binary(6)?;
+                let end = self.parse_binary(3)?;
                 left = Expr::Range {
                     span: sp,
                     start: Box::new(left),
@@ -1186,7 +1186,15 @@ impl Parser {
                         expr = Expr::Slice { span: sp, object: Box::new(expr), start: None, end };
                     } else {
                         let first = self.parse_expr()?;
-                        if self.match_tok(TokenKind::DotDot) {
+                        if let Expr::Range { start, end, .. } = first {
+                            self.expect(TokenKind::RBracket, "expected ']'");
+                            expr = Expr::Slice {
+                                span: sp,
+                                object: Box::new(expr),
+                                start: Some(start),
+                                end: Some(end),
+                            };
+                        } else if self.match_tok(TokenKind::DotDot) {
                             let end = if self.check(TokenKind::RBracket) {
                                 None
                             } else {

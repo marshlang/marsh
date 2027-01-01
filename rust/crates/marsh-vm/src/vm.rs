@@ -321,6 +321,8 @@ impl Vm {
                     let res = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => Value::Int(x * y),
                         (Value::Float(x), Value::Float(y)) => Value::Float(x * y),
+                        (Value::Int(x), Value::Float(y)) => Value::Float(x as f64 * y),
+                        (Value::Float(x), Value::Int(y)) => Value::Float(x * y as f64),
                         _ => Value::Int(0),
                     };
                     self.stack.push(res);
@@ -331,6 +333,8 @@ impl Vm {
                     let res = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => Value::Int(x / y),
                         (Value::Float(x), Value::Float(y)) => Value::Float(x / y),
+                        (Value::Int(x), Value::Float(y)) => Value::Float(x as f64 / y),
+                        (Value::Float(x), Value::Int(y)) => Value::Float(x / y as f64),
                         _ => Value::Int(0),
                     };
                     self.stack.push(res);
@@ -800,6 +804,39 @@ impl Vm {
                 x ^= x << 17;
                 let span = (hi - lo) as u64;
                 Ok(Value::Int(lo + (x % span) as i64))
+            }
+            "sha256Hex" => Ok(Value::Str(crate::crypto::sha256_hex(args[0].to_string().as_bytes()))),
+            "base64Encode" => Ok(Value::Str(crate::crypto::base64_encode(args[0].to_string().as_bytes()))),
+            "base64Decode" => Ok(Value::Str(crate::crypto::base64_decode(&args[0].to_string()))),
+            "httpGet" => {
+                let u = args[0].to_string();
+                if !u.starts_with("http://") && !u.starts_with("https://") {
+                    return Ok(Value::Error(Box::new(Value::Enum {
+                        enum_name: "HttpError".to_string(),
+                        variant: "InvalidUrl".to_string(),
+                        ordinal: 0,
+                    })));
+                }
+                Ok(Value::Error(Box::new(Value::Enum {
+                    enum_name: "HttpError".to_string(),
+                    variant: "RequestFailed".to_string(),
+                    ordinal: 1,
+                })))
+            }
+            "httpPost" => {
+                let u = args[0].to_string();
+                if !u.starts_with("http://") && !u.starts_with("https://") {
+                    return Ok(Value::Error(Box::new(Value::Enum {
+                        enum_name: "HttpError".to_string(),
+                        variant: "InvalidUrl".to_string(),
+                        ordinal: 0,
+                    })));
+                }
+                Ok(Value::Error(Box::new(Value::Enum {
+                    enum_name: "HttpError".to_string(),
+                    variant: "RequestFailed".to_string(),
+                    ordinal: 1,
+                })))
             }
             "readLine" => {
                 let mut line = String::new();

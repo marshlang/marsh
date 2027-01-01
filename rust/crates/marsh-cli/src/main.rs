@@ -17,6 +17,8 @@ Usage:
   marsh run <file.mr>            Compile and run a Marsh file on bytecode VM
   marsh check <file.mr>          Parse and typecheck a Marsh file
   marsh test [file|dir] [flags]  Run @test functions (--filter, -v, --fail-fast)
+  marsh fmt [-w] <file.mr>       Format a Marsh source file
+  marsh disasm <file.mr>         Disassemble compiled bytecode
   marsh version                  Print the Marsh toolchain version
 ";
 
@@ -108,6 +110,8 @@ fn main() -> ExitCode {
             }
         }
         "test" => cmd_test(&args[1..]),
+        "disasm" => cmd_disasm(&args[1..]),
+        "fmt" => cmd_fmt(&args[1..]),
         other => {
             eprintln!("error: unknown command '{}'\n\n{}", other, USAGE);
             ExitCode::from(1)
@@ -365,4 +369,96 @@ fn cmd_test(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn cmd_disasm(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("error: missing input file for 'disasm'");
+        return ExitCode::from(1);
+    };
+    let prog = match frontend(Path::new(path)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let mod_ = match compile(&prog) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    for (i, f) in mod_.functions.iter().enumerate() {
+        println!(
+            "== fn[{}] {} (arity={}, locals={}) ==",
+            i, f.name, f.arity, f.local_count
+        );
+        for (pc, inst) in f.code.iter().enumerate() {
+            println!("  {:04}  {:?} {} {}", pc, inst.op, inst.a, inst.b);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_fmt(args: &[String]) -> ExitCode {
+    let (write_back, path) = if args.first().map(|s| s.as_str()) == Some("-w") {
+        (true, args.get(1))
+    } else {
+        (false, args.first())
+    };
+    let Some(path) = path else {
+        eprintln!("error: missing input file for 'fmt'");
+        return ExitCode::from(1);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read '{}': {}", path, e);
+            return ExitCode::from(1);
+        }
+    };
+    let formatted = format_marsh(&src);
+    if write_back {
+        if let Err(e) = fs::write(path, formatted) {
+            eprintln!("error: cannot write '{}': {}", path, e);
+            return ExitCode::from(1);
+        }
+    } else {
+        print!("{}", formatted);
+    }
+    ExitCode::SUCCESS
+}
+
+fn format_marsh(src: &str) -> String {
+    let mut out = String::new();
+    let mut indent = 0usize;
+    let mut prev_blank = false;
+    for raw in src.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            if !prev_blank && !out.is_empty() {
+                out.push('\n');
+                prev_blank = true;
+            }
+            continue;
+        }
+        prev_blank = false;
+        let starts_close = line.starts_with('}');
+        let cur_indent = if starts_close {
+            indent.saturating_sub(1)
+        } else {
+            indent
+        };
+        for _ in 0..cur_indent {
+            out.push_str("    ");
+        }
+        out.push_str(line);
+        out.push('\n');
+        let opens = line.chars().filter(|&c| c == '{').count();
+        let closes = line.chars().filter(|&c| c == '}').count();
+        indent = indent.saturating_add(opens).saturating_sub(closes);
+    }
+    out
 }
