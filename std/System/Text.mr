@@ -1,22 +1,24 @@
-pub bool IsBlank(string s) {
-    return s.Trim().Len() == 0;
-}
-
-pub string Repeat(string s, int count) {
-    var out = "";
-    for var i = 0; i < count; i++ {
-        out = $"{out}{s}";
+pub class Text {
+    pub static bool IsBlank(string s) {
+        return s.Trim().Len() == 0;
     }
-    return out;
-}
 
-pub string Join(List<string> items, string sep) {
-    var out = "";
-    for var i = 0; i < items.Len(); i++ {
-        if i > 0 {
-            out = $"{out}{sep}";
+    pub static string Repeat(string s, int count) {
+        var out = "";
+        for var i = 0; i < count; i++ {
+            out = $"{out}{s}";
         }
-        out = $"{out}{items[i]}";
+        return out;
     }
-    return out;
+
+    pub static string Join(List<string> items, string sep) {
+        var out = "";
+        for var i = 0; i < items.Len(); i++ {
+            if i > 0 {
+                out = $"{out}{sep}";
+            }
+            out = $"{out}{items[i]}";
+        }
+        return out;
+    }
 }

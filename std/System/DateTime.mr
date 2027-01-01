@@ -1,0 +1,68 @@
+pub class DateTime(pub int Year, pub int Month, pub int Day, pub int Hour, pub int Minute, pub int Second, pub int UnixMs) {
+    @native("nowMs")
+    pub static extern int NowUnixMs();
+
+    pub static DateTime UtcNow() {
+        return DateTime.FromUnixMs(DateTime.NowUnixMs());
+    }
+
+    pub static DateTime FromUnixMs(int unixMs) {
+        var totalSec = unixMs / 1000;
+        var days = totalSec / 86400;
+        var secOfDay = totalSec % 86400;
+        if secOfDay < 0 {
+            secOfDay += 86400;
+            days -= 1;
+        }
+        var hour = secOfDay / 3600;
+        var minute = (secOfDay % 3600) / 60;
+        var second = secOfDay % 60;
+
+        // Howard Hinnant's civil-from-days algorithm (UTC).
+        var z = days + 719468;
+        var era = z / 146097;
+        if z < 0 {
+            era = (z - 146096) / 146097;
+        }
+        var doe = z - era * 146097;
+        var yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        var year = yoe + era * 400;
+        var doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        var mp = (5 * doy + 2) / 153;
+        var day = doy - (153 * mp + 2) / 5 + 1;
+        var month = mp + 3;
+        if mp >= 10 {
+            month = mp - 9;
+        }
+        if month <= 2 {
+            year += 1;
+        }
+        return new DateTime(year, month, day, hour, minute, second, unixMs);
+    }
+
+    priv static string Pad2(int n) {
+        if n < 10 {
+            return $"0{n}";
+        }
+        return $"{n}";
+    }
+
+    priv static string Pad4(int n) {
+        if n < 10 {
+            return $"000{n}";
+        }
+        if n < 100 {
+            return $"00{n}";
+        }
+        if n < 1000 {
+            return $"0{n}";
+        }
+        return $"{n}";
+    }
+
+    pub string ToDateString() => $"{DateTime.Pad4(Year)}-{DateTime.Pad2(Month)}-{DateTime.Pad2(Day)}";
+
+    pub string ToTimeString() => $"{DateTime.Pad2(Hour)}:{DateTime.Pad2(Minute)}:{DateTime.Pad2(Second)}";
+
+    pub string ToIsoString() => $"{ToDateString()}T{ToTimeString()}Z";
+}
