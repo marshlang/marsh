@@ -67,16 +67,15 @@ func (a *docAnalysis) declURI(file string) string {
 }
 
 var stdModules = []string{
-	"std.io",
-	"std.fs",
-	"std.env",
-	"std.conv",
-	"std.math",
-	"std.string",
-	"std.path",
-	"std.collections",
-	"std.json",
-	"std.testing",
+	"System.Console",
+	"System.IO",
+	"System.Environment",
+	"System.Convert",
+	"System.Math",
+	"System.Text",
+	"System.Text.Json",
+	"System.Collections",
+	"System.Testing",
 }
 
 var marshKeywords = []string{
@@ -313,18 +312,15 @@ func resolveModuleFile(rootDir, curDir string, parts []string) (string, string, 
 		filepath.Join(curDir, rel),
 		filepath.Join(rootDir, rel),
 	}
-	if parts[0] == "std" {
+	if parts[0] == "System" {
 		if stdEnv := os.Getenv("MARSH_STD"); stdEnv != "" {
-			sub := make([]string, len(parts)-1)
-			copy(sub, parts[1:])
-			sub[len(sub)-1] += ".mr"
-			candidates = append([]string{filepath.Join(stdEnv, filepath.Join(sub...))}, candidates...)
+			candidates = append([]string{filepath.Join(stdEnv, rel)}, candidates...)
 		}
 		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), rel))
+			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "std", rel))
 		}
 		if cwd, err := os.Getwd(); err == nil {
-			candidates = append(candidates, filepath.Join(cwd, rel))
+			candidates = append(candidates, filepath.Join(cwd, "std", rel))
 		}
 	}
 	for _, cand := range candidates {

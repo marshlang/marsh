@@ -127,16 +127,15 @@ func (l *Loader) resolveImport(curDir string, imp *ast.ImportDecl) (string, stri
 		filepath.Join(curDir, rel),
 		filepath.Join(l.rootDir, rel),
 	}
-	if len(imp.Path) > 0 && imp.Path[0] == "std" {
+	if len(imp.Path) > 0 && imp.Path[0] == "System" {
 		if stdEnv := os.Getenv("MARSH_STD"); stdEnv != "" {
-			sub := joinModulePath(imp.Path[1:])
-			candidates = append([]string{filepath.Join(stdEnv, sub)}, candidates...)
+			candidates = append([]string{filepath.Join(stdEnv, rel)}, candidates...)
 		}
 		if cwd, err := os.Getwd(); err == nil {
-			candidates = append(candidates, filepath.Join(cwd, rel))
+			candidates = append(candidates, filepath.Join(cwd, "std", rel))
 		}
 		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), rel))
+			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "std", rel))
 		}
 	}
 	for _, cand := range candidates {

@@ -93,10 +93,10 @@ entry = "src/main.mr"
 out = "build/%s.mrb"
 `, projName, projName)
 
-	mainSrc := fmt.Sprintf(`use std.io;
+	mainSrc := fmt.Sprintf(`use System.Console;
 
 int main() {
-    println("Hello from %s!");
+    Console.WriteLine("Hello from %s!");
     return 0;
 }
 `, projName)

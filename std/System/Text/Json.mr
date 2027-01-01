@@ -1,4 +1,4 @@
-use std.conv;
+use System.Convert;
 
 @error
 pub enum JsonError {

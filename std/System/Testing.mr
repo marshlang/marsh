@@ -1,7 +1,5 @@
-use std.io;
-
-use std.io;
-use std.env;
+use System.Console;
+use System.Environment;
 
 pub void Fail(string msg) {
     Console.ErrorLine($"FAIL: {msg}");
