@@ -3,7 +3,8 @@ use std::io::{BufRead, Write};
 
 use crate::analysis::{
     analyze, call_site_at, diag_to_json, encode_semantic_tokens, find_ident_ranges, format_source,
-    path_to_uri, receiver_before_dot, word_at, Analysis, Symbol, TOKEN_TYPES,
+    is_valid_ident, path_to_uri, receiver_before_dot, word_at, Analysis, SymKind, Symbol,
+    TOKEN_TYPES,
 };
 use crate::json::Json;
 use crate::rpc::{read_message, write_message};
@@ -268,7 +269,7 @@ impl Server {
 
     fn handle_completion(&self, params: &Json) -> Json {
         let Some((uri, line, col)) = self.doc_pos(params) else {
-            return Json::Arr(Vec::new());
+            return completion_list(Vec::new());
         };
         let text = self.docs.get(uri).map(|s| s.as_str()).unwrap_or("");
         let analysis = self.analyses.get(uri);
@@ -276,27 +277,23 @@ impl Server {
 
         if let Some(recv) = receiver_before_dot(text, line, col) {
             if let Some(a) = analysis {
+                let owner = a.resolve_receiver_type(&recv);
                 for sym in &a.symbols {
-                    if sym.owner.as_deref() == Some(recv.as_str()) {
-                        items.push(Json::from_pairs([
-                            ("label", Json::Str(sym.name.clone())),
-                            ("kind", Json::int(sym.kind.lsp_completion_kind())),
-                            ("detail", Json::Str(sym.detail.clone())),
-                        ]));
+                    if sym.owner.as_deref() == Some(owner.as_str()) {
+                        items.push(completion_item(sym));
                     }
                 }
             }
-            return Json::Arr(items);
+            return completion_list(items);
         }
 
         if let Some(a) = analysis {
+            for sym in &a.local_vars {
+                items.push(completion_item(sym));
+            }
             for sym in &a.symbols {
                 if sym.owner.is_none() {
-                    items.push(Json::from_pairs([
-                        ("label", Json::Str(sym.name.clone())),
-                        ("kind", Json::int(sym.kind.lsp_completion_kind())),
-                        ("detail", Json::Str(sym.detail.clone())),
-                    ]));
+                    items.push(completion_item(sym));
                 }
             }
         }
@@ -306,23 +303,25 @@ impl Server {
                 ("kind", Json::int(14)), // Keyword
             ]));
         }
-        Json::Arr(items)
+        completion_list(items)
     }
 
     fn find_symbol<'a>(&'a self, uri: &str, name: &str, recv: Option<&str>) -> Option<&'a Symbol> {
         let a = self.analyses.get(uri)?;
-        if let Some(owner) = recv {
+        if let Some(raw_owner) = recv {
+            let owner = a.resolve_receiver_type(raw_owner);
             if let Some(s) = a
                 .symbols
                 .iter()
-                .find(|s| s.owner.as_deref() == Some(owner) && s.name == name)
+                .find(|s| s.owner.as_deref() == Some(owner.as_str()) && s.name == name)
             {
                 return Some(s);
             }
         }
-        a.local_symbols
+        a.local_vars
             .iter()
             .find(|s| s.name == name)
+            .or_else(|| a.local_symbols.iter().find(|s| s.name == name))
             .or_else(|| a.symbols.iter().find(|s| s.owner.is_none() && s.name == name))
             .or_else(|| a.symbols.iter().find(|s| s.name == name))
     }
@@ -357,6 +356,25 @@ impl Server {
         let Some(text) = self.docs.get(uri) else {
             return Json::Null;
         };
+        // Check if cursor is on a `use ...;` import line.
+        if let Some(a) = self.analyses.get(uri) {
+            for imp in &a.imports {
+                if imp.line.saturating_sub(1) == line {
+                    if let Some(tf) = imp.target_files.first() {
+                        return Json::from_pairs([
+                            ("uri", Json::Str(path_to_uri(tf))),
+                            (
+                                "range",
+                                Json::from_pairs([
+                                    ("start", Json::from_pairs([("line", Json::int(0)), ("character", Json::int(0))])),
+                                    ("end", Json::from_pairs([("line", Json::int(0)), ("character", Json::int(0))])),
+                                ]),
+                            ),
+                        ]);
+                    }
+                }
+            }
+        }
         let Some(word) = word_at(text, line, col) else {
             return Json::Null;
         };
@@ -414,6 +432,9 @@ impl Server {
         let Some(new_name) = params.get("newName").and_then(|v| v.as_str()) else {
             return Json::Null;
         };
+        if !is_valid_ident(new_name) {
+            return Json::Null;
+        }
         let Some(text) = self.docs.get(uri) else {
             return Json::Null;
         };
@@ -488,13 +509,23 @@ impl Server {
         let Some(text) = self.docs.get(uri) else {
             return Json::Null;
         };
-        let Some((callee, active_param)) = call_site_at(text, line, col) else {
+        let Some((recv, callee, active_param)) = call_site_at(text, line, col) else {
             return Json::Null;
         };
         let Some(a) = self.analyses.get(uri) else {
             return Json::Null;
         };
-        let Some(sym) = a.symbols.iter().find(|s| s.name == callee && !s.params.is_empty()) else {
+        let resolved_owner = recv.as_deref().map(|r| a.resolve_receiver_type(r));
+        let sym = if let Some(ref owner) = resolved_owner {
+            a.symbols
+                .iter()
+                .find(|s| s.owner.as_deref() == Some(owner.as_str()) && s.name == callee)
+        } else {
+            None
+        }
+        .or_else(|| a.symbols.iter().find(|s| s.name == callee && !s.params.is_empty()))
+        .or_else(|| a.symbols.iter().find(|s| s.name == callee));
+        let Some(sym) = sym else {
             return Json::Null;
         };
         let pjson: Vec<Json> = sym
@@ -550,6 +581,35 @@ fn sym_to_doc_json(s: &Symbol) -> Json {
         ("selectionRange", range),
         ("children", Json::Arr(children)),
     ])
+}
+
+fn completion_list(items: Vec<Json>) -> Json {
+    Json::from_pairs([
+        ("isIncomplete", Json::Bool(false)),
+        ("items", Json::Arr(items)),
+    ])
+}
+
+fn completion_item(sym: &Symbol) -> Json {
+    let mut item = Json::from_pairs([
+        ("label", Json::Str(sym.name.clone())),
+        ("kind", Json::int(sym.kind.lsp_completion_kind())),
+        ("detail", Json::Str(sym.detail.clone())),
+    ]);
+    if matches!(sym.kind, SymKind::Function | SymKind::Method) && !sym.param_names.is_empty() {
+        let placeholders: Vec<String> = sym
+            .param_names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("${{{}:{}}}", i + 1, n))
+            .collect();
+        item.insert(
+            "insertText",
+            Json::Str(format!("{}({})", sym.name, placeholders.join(", "))),
+        );
+        item.insert("insertTextFormat", Json::int(2)); // Snippet
+    }
+    item
 }
 
 fn send_result<W: Write>(writer: &mut W, id: Json, result: Json) -> Result<(), String> {
