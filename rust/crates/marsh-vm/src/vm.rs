@@ -17,6 +17,8 @@ pub struct Vm {
     statics: HashMap<String, Value>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    exited: bool,
+    exit_code: i64,
 }
 
 impl Vm {
@@ -28,6 +30,8 @@ impl Vm {
             statics: HashMap::new(),
             stdout: Vec::new(),
             stderr: Vec::new(),
+            exited: false,
+            exit_code: 0,
         }
     }
 
@@ -47,6 +51,9 @@ impl Vm {
             locals: vec![Value::Null; local_count],
         });
         let ret = self.run_loop()?;
+        if self.exited {
+            return Ok(self.exit_code);
+        }
         match ret {
             Value::Int(i) => Ok(i),
             Value::Error(e) => Err(format!("returned error: {}", e)),
@@ -364,6 +371,7 @@ impl Vm {
                     let res = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => x < y,
                         (Value::Float(x), Value::Float(y)) => x < y,
+                        (Value::Char(x), Value::Char(y)) => x < y,
                         _ => false,
                     };
                     self.stack.push(Value::Bool(res));
@@ -374,6 +382,7 @@ impl Vm {
                     let res = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => x <= y,
                         (Value::Float(x), Value::Float(y)) => x <= y,
+                        (Value::Char(x), Value::Char(y)) => x <= y,
                         _ => false,
                     };
                     self.stack.push(Value::Bool(res));
@@ -384,6 +393,7 @@ impl Vm {
                     let res = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => x > y,
                         (Value::Float(x), Value::Float(y)) => x > y,
+                        (Value::Char(x), Value::Char(y)) => x > y,
                         _ => false,
                     };
                     self.stack.push(Value::Bool(res));
@@ -394,6 +404,7 @@ impl Vm {
                     let res = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => x >= y,
                         (Value::Float(x), Value::Float(y)) => x >= y,
+                        (Value::Char(x), Value::Char(y)) => x >= y,
                         _ => false,
                     };
                     self.stack.push(Value::Bool(res));
@@ -489,6 +500,9 @@ impl Vm {
                         args[i] = self.pop()?;
                     }
                     let res = self.call_native(&name, args)?;
+                    if self.exited {
+                        return Ok(Value::Null);
+                    }
                     self.stack.push(res);
                 }
                 OpCode::MakeClosure => {
@@ -743,10 +757,12 @@ impl Vm {
             },
             "exit" => {
                 let code = match args.first() {
-                    Some(Value::Int(i)) => *i as i32,
+                    Some(Value::Int(i)) => *i,
                     _ => 0,
                 };
-                std::process::exit(code);
+                self.exited = true;
+                self.exit_code = code;
+                Ok(Value::Null)
             }
             "nowMs" => {
                 let ms = std::time::SystemTime::now()

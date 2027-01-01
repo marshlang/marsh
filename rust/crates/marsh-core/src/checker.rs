@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use marsh_frontend::ast::{self, Decl, Visibility};
 use marsh_frontend::{Span, TokenKind};
 
+use crate::generics::{make_type_env, mangle_name, unify_type_ref};
 use crate::ir::*;
 use crate::loader::LoadedProgram;
 
@@ -62,8 +63,11 @@ pub struct Checker {
     errors: Vec<CheckError>,
     cur_class: Option<String>,
     cur_ret_type: Type,
+    type_param_env: HashMap<String, Type>,
     class_asts: Vec<ast::ClassDecl>,
     func_asts: Vec<ast::FuncDecl>,
+    generic_funcs: HashMap<String, ast::FuncDecl>,
+    generic_methods: HashMap<String, HashMap<String, ast::MethodDecl>>,
 }
 
 impl Default for Checker {
@@ -79,8 +83,11 @@ impl Checker {
             errors: Vec::new(),
             cur_class: None,
             cur_ret_type: Type::Void,
+            type_param_env: HashMap::new(),
             class_asts: Vec::new(),
             func_asts: Vec::new(),
+            generic_funcs: HashMap::new(),
+            generic_methods: HashMap::new(),
         }
     }
 
@@ -258,6 +265,10 @@ impl Checker {
     }
 
     fn register_func(&mut self, d: &ast::FuncDecl) {
+        if !d.type_params.is_empty() {
+            self.generic_funcs.insert(d.name.clone(), d.clone());
+            return;
+        }
         if self.prog.functions.contains_key(&d.name) {
             return;
         }
@@ -336,6 +347,10 @@ impl Checker {
         let mut methods = Vec::new();
         for md in &d.methods {
             if !md.type_params.is_empty() {
+                self.generic_methods
+                    .entry(d.name.clone())
+                    .or_default()
+                    .insert(md.name.clone(), md.clone());
                 continue;
             }
             let params = self.resolve_params(&md.params);
@@ -420,7 +435,9 @@ impl Checker {
                 Type::Func { params: resolved, ret: Box::new(ret) }
             }
             name => {
-                if let Some(e) = self.prog.enums.get(name) {
+                if let Some(tp) = self.type_param_env.get(name) {
+                    tp.clone()
+                } else if let Some(e) = self.prog.enums.get(name) {
                     if e.is_error {
                         Type::ErrorEnum(name.to_string())
                     } else {
@@ -453,6 +470,16 @@ impl Checker {
         }
         if matches!(target, Type::Any) {
             return true;
+        }
+        if let (Type::List(_), Type::List(ve)) = (target, value) {
+            if matches!(**ve, Type::Any) {
+                return true;
+            }
+        }
+        if let (Type::Map(_, _), Type::Map(vk, vv)) = (target, value) {
+            if matches!(**vk, Type::Any) && matches!(**vv, Type::Any) {
+                return true;
+            }
         }
         if let Type::Nullable(elem) = target {
             if matches!(value, Type::Null) || self.is_assignable(elem, value) {
@@ -871,7 +898,7 @@ impl Checker {
                     kind: ExprKind::New { class_name: ty.name.clone(), args: checked_args },
                 }
             }
-            ast::Expr::Call { callee, args, .. } => self.check_call(sp, callee, args, sc),
+            ast::Expr::Call { callee, type_args, args, .. } => self.check_call(sp, callee, type_args, args, sc),
             ast::Expr::Propagate { expr, .. } => {
                 let inner = self.check_expr(expr, sc);
                 let val_ty = match &inner.ty {
@@ -1004,7 +1031,168 @@ impl Checker {
         }
     }
 
-    fn check_call(&mut self, sp: Span, callee: &ast::Expr, args: &[ast::CallArg], sc: &mut Scope) -> Expr {
+    fn infer_type_args(
+        &mut self,
+        type_params: &[String],
+        params: &[ast::Param],
+        args: &[ast::CallArg],
+        sc: &mut Scope,
+    ) -> Vec<Type> {
+        let mut inferred = HashMap::new();
+        for (i, a) in args.iter().enumerate() {
+            if i >= params.len() {
+                break;
+            }
+            if matches!(a.value, ast::Expr::Lambda { .. }) {
+                continue;
+            }
+            let e = self.check_expr(&a.value, sc);
+            unify_type_ref(&params[i].ty, &e.ty, type_params, &mut inferred);
+        }
+        for (i, a) in args.iter().enumerate() {
+            if i >= params.len() {
+                break;
+            }
+            if let ast::Expr::Lambda { .. } = a.value {
+                let pat = &params[i].ty;
+                if pat.name == "Func" && !pat.type_args.is_empty() {
+                    let e = self.check_expr(&a.value, sc);
+                    if let Type::Func { ret, .. } = e.ty {
+                        if let Some(ret_pat) = pat.type_args.last() {
+                            unify_type_ref(ret_pat, &ret, type_params, &mut inferred);
+                        }
+                    }
+                }
+            }
+        }
+        type_params
+            .iter()
+            .map(|tp| inferred.get(tp).cloned().unwrap_or(Type::Any))
+            .collect()
+    }
+
+    fn instantiate_func(&mut self, d: &ast::FuncDecl, type_args: &[Type]) -> (String, Type) {
+        let name = mangle_name(&d.name, type_args);
+        if let Some(existing) = self.prog.functions.get(&name) {
+            return (name, existing.return_type.clone());
+        }
+        let saved_env = std::mem::replace(&mut self.type_param_env, make_type_env(&d.type_params, type_args));
+        let saved_class = self.cur_class.take();
+        let saved_ret = self.cur_ret_type.clone();
+
+        let params = self.resolve_params(&d.params);
+        let ret = self.resolve_type(&d.return_type);
+        self.cur_ret_type = ret.clone();
+
+        self.prog.functions.insert(
+            name.clone(),
+            FuncDef {
+                name: name.clone(),
+                module: d.span.file.clone(),
+                visibility: d.visibility,
+                is_test: false,
+                test_name: None,
+                is_skip: false,
+                skip_reason: None,
+                params: params.clone(),
+                return_type: ret.clone(),
+                body: Block { stmts: Vec::new() },
+            },
+        );
+        self.prog.func_order.push(name.clone());
+
+        let mut sc = Scope::new();
+        for p in &params {
+            sc.define(p.name.clone(), p.ty.clone());
+        }
+        let body = self.check_block(&d.body, &mut sc);
+        if let Some(f) = self.prog.functions.get_mut(&name) {
+            f.body = body;
+        }
+
+        self.type_param_env = saved_env;
+        self.cur_class = saved_class;
+        self.cur_ret_type = saved_ret;
+        (name, ret)
+    }
+
+    fn instantiate_method(&mut self, owner: &str, md: &ast::MethodDecl, type_args: &[Type]) -> MethodDef {
+        let name = mangle_name(&md.name, type_args);
+        if let Some(cls) = self.prog.classes.get(owner) {
+            if let Some(existing) = cls.methods.iter().find(|m| m.name == name) {
+                return existing.clone();
+            }
+        }
+        let saved_env = std::mem::replace(&mut self.type_param_env, make_type_env(&md.type_params, type_args));
+        let saved_class = self.cur_class.replace(owner.to_string());
+        let saved_ret = self.cur_ret_type.clone();
+
+        let params = self.resolve_params(&md.params);
+        let ret = self.resolve_type(&md.return_type);
+        self.cur_ret_type = ret.clone();
+
+        let mdef = MethodDef {
+            name: name.clone(),
+            owner: owner.to_string(),
+            visibility: md.visibility,
+            is_static: md.is_static,
+            is_abstract: md.is_abstract,
+            is_virtual: md.is_virtual,
+            is_override: md.is_override,
+            is_extern: md.is_extern,
+            native_name: md.native_name.clone(),
+            params: params.clone(),
+            return_type: ret.clone(),
+            body: None,
+        };
+        if let Some(cls) = self.prog.classes.get_mut(owner) {
+            cls.methods.push(mdef.clone());
+        }
+
+        let body = md.body.as_ref().map(|b| {
+            let mut sc = Scope::new();
+            for p in &params {
+                sc.define(p.name.clone(), p.ty.clone());
+            }
+            self.check_block(b, &mut sc)
+        });
+        if let Some(cls) = self.prog.classes.get_mut(owner) {
+            if let Some(m) = cls.methods.iter_mut().find(|m| m.name == name) {
+                m.body = body.clone();
+            }
+        }
+
+        self.type_param_env = saved_env;
+        self.cur_class = saved_class;
+        self.cur_ret_type = saved_ret;
+        MethodDef { body, ..mdef }
+    }
+
+    fn check_args_with_defaults(
+        &mut self,
+        args: &[ast::CallArg],
+        ast_params: &[ast::Param],
+        sc: &mut Scope,
+    ) -> Vec<Expr> {
+        let mut out: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
+        while out.len() < ast_params.len() {
+            if let Some(ref def_expr) = ast_params[out.len()].default {
+                out.push(self.check_expr(def_expr, sc));
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    fn check_call(
+        &mut self,
+        sp: Span,
+        callee: &ast::Expr,
+        call_type_args: &[ast::TypeRef],
+        args: &[ast::CallArg],
+        sc: &mut Scope,
+    ) -> Expr {
         let checked_args: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
 
         // Top-level function call or local Func<...> variable call.
@@ -1033,10 +1221,38 @@ impl Checker {
                     },
                 };
             }
-            if let Some(fn_def) = self.prog.functions.get(name) {
+            if let Some(tmpl) = self.generic_funcs.get(name).cloned() {
+                let t_args = if !call_type_args.is_empty() {
+                    call_type_args.iter().map(|t| self.resolve_type(t)).collect()
+                } else {
+                    self.infer_type_args(&tmpl.type_params, &tmpl.params, args, sc)
+                };
+                let (mangled, ret_ty) = self.instantiate_func(&tmpl, &t_args);
+                let final_args = self.check_args_with_defaults(args, &tmpl.params, sc);
                 return Expr {
                     span: sp,
-                    ty: fn_def.return_type.clone(),
+                    ty: ret_ty,
+                    kind: ExprKind::Call {
+                        func_name: Some(mangled),
+                        is_native: false,
+                        indirect: false,
+                        callee: None,
+                        receiver: None,
+                        method: None,
+                        safe: false,
+                        args: final_args,
+                    },
+                };
+            }
+            if let Some(fn_def) = self.prog.functions.get(name).cloned() {
+                let final_args = if let Some(fd_ast) = self.func_asts.iter().find(|f| &f.name == name).cloned() {
+                    self.check_args_with_defaults(args, &fd_ast.params, sc)
+                } else {
+                    checked_args
+                };
+                return Expr {
+                    span: sp,
+                    ty: fn_def.return_type,
                     kind: ExprKind::Call {
                         func_name: Some(name.clone()),
                         is_native: false,
@@ -1045,12 +1261,21 @@ impl Checker {
                         receiver: None,
                         method: None,
                         safe: false,
-                        args: checked_args,
+                        args: final_args,
                     },
                 };
             }
             if let Some(ref cn) = self.cur_class.clone() {
                 if let Some(m) = self.lookup_method(cn, name) {
+                    let receiver = if !m.is_static && !m.is_extern {
+                        Some(Box::new(Expr {
+                            span: sp.clone(),
+                            ty: Type::Class(cn.clone()),
+                            kind: ExprKind::This,
+                        }))
+                    } else {
+                        None
+                    };
                     return Expr {
                         span: sp,
                         ty: m.return_type,
@@ -1059,7 +1284,7 @@ impl Checker {
                             is_native: m.is_extern,
                             indirect: false,
                             callee: None,
-                            receiver: None,
+                            receiver,
                             method: Some(m.name),
                             safe: false,
                             args: checked_args,
@@ -1088,8 +1313,20 @@ impl Checker {
         if let ast::Expr::Member { object, name, safe, .. } = callee {
             if let ast::Expr::Ident { name: obj_name, .. } = object.as_ref() {
                 if sc.lookup(obj_name).is_none() {
-                    if let Some(m) = self.lookup_method(obj_name, name) {
-                        if m.is_static {
+                    if let Some(md) = self
+                        .generic_methods
+                        .get(obj_name)
+                        .and_then(|ms| ms.get(name))
+                        .cloned()
+                    {
+                        if md.is_static {
+                            let t_args = if !call_type_args.is_empty() {
+                                call_type_args.iter().map(|t| self.resolve_type(t)).collect()
+                            } else {
+                                self.infer_type_args(&md.type_params, &md.params, args, sc)
+                            };
+                            let m = self.instantiate_method(obj_name, &md, &t_args);
+                            let final_args = self.check_args_with_defaults(args, &md.params, sc);
                             return Expr {
                                 span: sp,
                                 ty: m.return_type,
@@ -1105,7 +1342,40 @@ impl Checker {
                                     receiver: None,
                                     method: Some(m.name),
                                     safe: false,
-                                    args: checked_args,
+                                    args: final_args,
+                                },
+                            };
+                        }
+                    }
+                    if let Some(m) = self.lookup_method(obj_name, name) {
+                        if m.is_static {
+                            let final_args = if let Some(m_ast) = self
+                                .class_asts
+                                .iter()
+                                .find(|c| c.name == *obj_name)
+                                .and_then(|c| c.methods.iter().find(|mm| mm.name == *name))
+                                .cloned()
+                            {
+                                self.check_args_with_defaults(args, &m_ast.params, sc)
+                            } else {
+                                checked_args
+                            };
+                            return Expr {
+                                span: sp,
+                                ty: m.return_type,
+                                kind: ExprKind::Call {
+                                    func_name: if m.is_extern {
+                                        m.native_name
+                                    } else {
+                                        Some(format!("{}.{}", m.owner, m.name))
+                                    },
+                                    is_native: m.is_extern,
+                                    indirect: false,
+                                    callee: None,
+                                    receiver: None,
+                                    method: Some(m.name),
+                                    safe: false,
+                                    args: final_args,
                                 },
                             };
                         }

@@ -366,7 +366,7 @@ impl<'a> FnCompiler<'a> {
                     let start = fi.code.len();
                     fi.emit(OpCode::LoadLocal, idx_slot, 0);
                     fi.emit(OpCode::LoadLocal, list_slot, 0);
-                    let len_name = fi.add_const(Value::Str("__list_Len".to_string()));
+                    let len_name = fi.add_const(Value::Str("len".to_string()));
                     fi.emit(OpCode::CallNative, len_name, 1);
                     fi.emit(OpCode::Lt, 0, 0);
                     let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
