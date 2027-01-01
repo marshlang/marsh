@@ -32,11 +32,36 @@ const RUNTIME_C: &str = r#"
 #include <stdint.h>
 #include <string.h>
 
-typedef struct {
-    int64_t type_id;
-    int64_t slot_count;
-    int64_t* slots;
-} MarshObj;
+typedef struct MarshGcRuntime MarshGcRuntime;
+extern MarshGcRuntime* marsh_gc_new(void);
+extern void marsh_gc_free(MarshGcRuntime* rt);
+extern uint32_t marsh_gc_register_type(MarshGcRuntime* rt, const uint8_t* name_ptr, size_t name_len, size_t payload_size, uint32_t kind);
+extern uint32_t marsh_gc_alloc_obj(MarshGcRuntime* rt, uint32_t type_id, size_t slot_count);
+extern void marsh_gc_set_word(MarshGcRuntime* rt, uint32_t obj, size_t slot_idx, int64_t val, uint8_t is_gc_ref);
+extern int64_t marsh_gc_get_word(const MarshGcRuntime* rt, uint32_t obj, size_t slot_idx);
+extern void marsh_gc_push_root(MarshGcRuntime* rt, uint32_t obj);
+extern void marsh_gc_pop_roots(MarshGcRuntime* rt, size_t count);
+extern size_t marsh_gc_collect_minor(MarshGcRuntime* rt);
+extern size_t marsh_gc_collect_major(MarshGcRuntime* rt);
+extern size_t marsh_gc_live_count(const MarshGcRuntime* rt);
+
+static MarshGcRuntime* g_gc = NULL;
+static uint32_t g_default_type = 0;
+
+__attribute__((constructor))
+static void marsh_rt_init(void) {
+    g_gc = marsh_gc_new();
+    const char* name = "Object";
+    g_default_type = marsh_gc_register_type(g_gc, (const uint8_t*)name, 6, 64, 0);
+}
+
+__attribute__((destructor))
+static void marsh_rt_shutdown(void) {
+    if (g_gc) {
+        marsh_gc_free(g_gc);
+        g_gc = NULL;
+    }
+}
 
 static _Thread_local int64_t marsh_err_flag = 0;
 static _Thread_local int64_t marsh_err_val = 0;
@@ -56,23 +81,43 @@ int64_t marsh_rt_take_err(void) {
 }
 
 int64_t marsh_rt_alloc_obj(int64_t type_id, int64_t slot_count) {
-    MarshObj* obj = (MarshObj*)malloc(sizeof(MarshObj));
-    obj->type_id = type_id;
-    obj->slot_count = slot_count;
-    obj->slots = slot_count > 0 ? (int64_t*)calloc((size_t)slot_count, sizeof(int64_t)) : NULL;
-    return (int64_t)(intptr_t)obj;
+    if (!g_gc) marsh_rt_init();
+    (void)type_id;
+    uint32_t r = marsh_gc_alloc_obj(g_gc, g_default_type, (size_t)(slot_count < 0 ? 0 : slot_count));
+    return (int64_t)r;
 }
 
-int64_t marsh_rt_get_field(int64_t obj_ptr, int64_t idx) {
-    MarshObj* obj = (MarshObj*)(intptr_t)obj_ptr;
-    if (!obj || idx < 0 || idx >= obj->slot_count) return 0;
-    return obj->slots[idx];
+int64_t marsh_rt_get_field(int64_t obj_ref, int64_t idx) {
+    if (!g_gc || idx < 0) return 0;
+    return marsh_gc_get_word(g_gc, (uint32_t)obj_ref, (size_t)idx);
 }
 
-void marsh_rt_set_field(int64_t obj_ptr, int64_t idx, int64_t val) {
-    MarshObj* obj = (MarshObj*)(intptr_t)obj_ptr;
-    if (!obj || idx < 0 || idx >= obj->slot_count) return;
-    obj->slots[idx] = val;
+void marsh_rt_set_field(int64_t obj_ref, int64_t idx, int64_t val) {
+    if (!g_gc || idx < 0) return;
+    marsh_gc_set_word(g_gc, (uint32_t)obj_ref, (size_t)idx, val, 0);
+}
+
+void marsh_rt_set_field_ref(int64_t obj_ref, int64_t idx, int64_t child_ref) {
+    if (!g_gc || idx < 0) return;
+    marsh_gc_set_word(g_gc, (uint32_t)obj_ref, (size_t)idx, child_ref, 1);
+}
+
+void marsh_rt_gc_push_root(int64_t obj_ref) {
+    if (g_gc) marsh_gc_push_root(g_gc, (uint32_t)obj_ref);
+}
+
+void marsh_rt_gc_pop_roots(int64_t count) {
+    if (g_gc && count > 0) marsh_gc_pop_roots(g_gc, (size_t)count);
+}
+
+int64_t marsh_rt_gc_collect_major(void) {
+    if (!g_gc) return 0;
+    return (int64_t)marsh_gc_collect_major(g_gc);
+}
+
+int64_t marsh_rt_gc_live_count(void) {
+    if (!g_gc) return 0;
+    return (int64_t)marsh_gc_live_count(g_gc);
 }
 
 int64_t marsh_rt_str_concat(int64_t a_ptr, int64_t b_ptr) {
@@ -349,9 +394,14 @@ pub fn build_executable(prog: &Program, out_path: &Path) -> Result<(), String> {
     fs::write(&rt_path, RUNTIME_C)
         .map_err(|e| format!("cannot write runtime shim '{}': {}", rt_path.display(), e))?;
 
+    let gc_lib = find_marsh_gc_staticlib()?;
     let status = Command::new("cc")
         .arg(&obj_path)
         .arg(&rt_path)
+        .arg(&gc_lib)
+        .arg("-lpthread")
+        .arg("-ldl")
+        .arg("-lm")
         .arg("-o")
         .arg(out_path)
         .status()
@@ -364,6 +414,36 @@ pub fn build_executable(prog: &Program, out_path: &Path) -> Result<(), String> {
         return Err(format!("linker 'cc' exited with status {}", status));
     }
     Ok(())
+}
+
+fn find_marsh_gc_staticlib() -> Result<std::path::PathBuf, String> {
+    let mut cands = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        cands.push(cwd.join("target/release/libmarsh_gc.a"));
+        cands.push(cwd.join("target/debug/libmarsh_gc.a"));
+        cands.push(cwd.join("../../target/release/libmarsh_gc.a"));
+        cands.push(cwd.join("../../target/debug/libmarsh_gc.a"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("libmarsh_gc.a"));
+        }
+    }
+    for c in &cands {
+        if c.is_file() {
+            return Ok(c.clone());
+        }
+    }
+    // Build `marsh-gc` staticlib if not yet present in target/.
+    let _ = Command::new("cargo")
+        .args(["build", "-p", "marsh-gc", "--offline"])
+        .status();
+    for c in &cands {
+        if c.is_file() {
+            return Ok(c.clone());
+        }
+    }
+    Err("could not locate libmarsh_gc.a for AOT linking (run `cargo build -p marsh-gc`)".to_string())
 }
 
 fn declare_rt(

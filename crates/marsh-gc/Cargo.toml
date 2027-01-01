@@ -3,4 +3,7 @@ name = "marsh-gc"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]

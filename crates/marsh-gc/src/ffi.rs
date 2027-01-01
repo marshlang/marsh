@@ -13,14 +13,20 @@ pub struct MarshGcRuntime {
 }
 
 /// Generic fixed-slot object payload for AOT-compiled classes and records.
+///
+/// Tracks `is_ref` per slot so primitive `int`/`float`/`bool` fields are never
+/// mistaken for `GcRef` handles during precise tracing.
 struct RawObj {
-    slots: Vec<GcRef>,
+    slots: Vec<i64>,
+    is_ref: Vec<bool>,
 }
 
 impl Trace for RawObj {
     fn trace(&self, tracer: &mut Tracer) {
-        for &r in &self.slots {
-            tracer.mark(r);
+        for (i, &val) in self.slots.iter().enumerate() {
+            if self.is_ref[i] && val >= 0 {
+                tracer.mark(GcRef(val as u32));
+            }
         }
     }
 }
@@ -91,7 +97,8 @@ pub unsafe extern "C" fn marsh_gc_alloc_obj(
     let r = rt.heap.alloc(
         type_id,
         RawObj {
-            slots: vec![GcRef::INVALID; slot_count],
+            slots: vec![0; slot_count],
+            is_ref: vec![false; slot_count],
         },
     );
     r.0
@@ -111,12 +118,54 @@ pub unsafe extern "C" fn marsh_gc_set_slot(
     let child_ref = GcRef(child);
     if let Some(raw) = rt.heap.get_mut::<RawObj>(owner) {
         if slot_idx < raw.slots.len() {
-            raw.slots[slot_idx] = child_ref;
+            raw.slots[slot_idx] = child as i64;
+            raw.is_ref[slot_idx] = child_ref != GcRef::INVALID;
         }
     }
     if child_ref != GcRef::INVALID {
         rt.heap.write_barrier(owner, child_ref);
     }
+}
+
+/// Stores a raw primitive word (`int`, `bool`, `f64` bits, static string ptr) in a slot
+/// without marking it as a GC reference.
+///
+/// # Safety
+/// `rt` must be a valid pointer returned by `marsh_gc_new`.
+#[no_mangle]
+pub unsafe extern "C" fn marsh_gc_set_word(
+    rt: *mut MarshGcRuntime,
+    obj: u32,
+    slot_idx: usize,
+    val: i64,
+    is_gc_ref: u8,
+) {
+    let rt = &mut *rt;
+    let owner = GcRef(obj);
+    if let Some(raw) = rt.heap.get_mut::<RawObj>(owner) {
+        if slot_idx < raw.slots.len() {
+            raw.slots[slot_idx] = val;
+            raw.is_ref[slot_idx] = is_gc_ref != 0 && val >= 0;
+        }
+    }
+    if is_gc_ref != 0 && val >= 0 {
+        rt.heap.write_barrier(owner, GcRef(val as u32));
+    }
+}
+
+/// # Safety
+/// `rt` must be a valid pointer returned by `marsh_gc_new`.
+#[no_mangle]
+pub unsafe extern "C" fn marsh_gc_get_word(
+    rt: *const MarshGcRuntime,
+    obj: u32,
+    slot_idx: usize,
+) -> i64 {
+    let rt = &*rt;
+    rt.heap
+        .get::<RawObj>(GcRef(obj))
+        .and_then(|raw| raw.slots.get(slot_idx).copied())
+        .unwrap_or(0)
 }
 
 /// # Safety
@@ -130,9 +179,15 @@ pub unsafe extern "C" fn marsh_gc_get_slot(
     let rt = &*rt;
     rt.heap
         .get::<RawObj>(GcRef(obj))
-        .and_then(|raw| raw.slots.get(slot_idx).copied())
-        .unwrap_or(GcRef::INVALID)
-        .0
+        .and_then(|raw| {
+            let is_ref = raw.is_ref.get(slot_idx).copied().unwrap_or(false);
+            if is_ref {
+                raw.slots.get(slot_idx).map(|&v| v as u32)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(GcRef::INVALID.0)
 }
 
 /// # Safety
