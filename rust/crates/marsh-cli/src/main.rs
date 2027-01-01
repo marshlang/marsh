@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use marsh_core::{load_file, Checker};
-use marsh_vm::{compile, Vm};
+use marsh_vm::{bundle, compile, decode, encode, Module, Vm};
 
 const VERSION: &str = "0.1.0-rs";
 
@@ -14,15 +14,64 @@ Marsh - lightweight object-oriented programming language (Rust toolchain)
 
 Usage:
   marsh new <name>               Create a new Marsh project with marsh.toml
-  marsh run <file.mr>            Compile and run a Marsh file on bytecode VM
+  marsh run <file.mr|file.mrb>   Run a Marsh source or compiled .mrb file
+  marsh build [file.mr] [flags]  Compile to .mrb bytecode (-o <out>, --contained)
   marsh check <file.mr>          Parse and typecheck a Marsh file
   marsh test [file|dir] [flags]  Run @test functions (--filter, -v, --fail-fast)
   marsh fmt [-w] <file.mr>       Format a Marsh source file
-  marsh disasm <file.mr>         Disassemble compiled bytecode
+  marsh disasm <file.mr|.mrb>    Disassemble compiled bytecode
   marsh version                  Print the Marsh toolchain version
 ";
 
+fn run_module(mod_: Module) -> ExitCode {
+    let mut vm = Vm::new(mod_);
+    match vm.run() {
+        Ok(code) => {
+            let _ = io::stdout().write_all(&vm.stdout);
+            let _ = io::stderr().write_all(&vm.stderr);
+            ExitCode::from((code & 0xff) as u8)
+        }
+        Err(e) => {
+            let _ = io::stdout().write_all(&vm.stdout);
+            let _ = io::stderr().write_all(&vm.stderr);
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn load_module(path: &Path) -> Result<Module, String> {
+    if path.extension().and_then(|e| e.to_str()) == Some("mrb") {
+        let data = fs::read(path)
+            .map_err(|e| format!("error: cannot read '{}': {}", path.display(), e))?;
+        decode(&data)
+    } else {
+        let prog = frontend(path)?;
+        compile(&prog)
+    }
+}
+
 fn main() -> ExitCode {
+    if let Ok(exe) = std::env::current_exe() {
+        match bundle::read_embedded(&exe) {
+            Ok(Some(data)) => {
+                let mod_ = match decode(&data) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        return ExitCode::from(1);
+                    }
+                };
+                return run_module(mod_);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("{}", e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprint!("{}", USAGE);
@@ -80,35 +129,16 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let prog = match frontend(&path) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("{}", e);
-                    return ExitCode::from(1);
-                }
-            };
-            let mod_ = match compile(&prog) {
+            let mod_ = match load_module(&path) {
                 Ok(m) => m,
                 Err(e) => {
                     eprintln!("{}", e);
                     return ExitCode::from(1);
                 }
             };
-            let mut vm = Vm::new(mod_);
-            match vm.run() {
-                Ok(code) => {
-                    let _ = io::stdout().write_all(&vm.stdout);
-                    let _ = io::stderr().write_all(&vm.stderr);
-                    ExitCode::from((code & 0xff) as u8)
-                }
-                Err(e) => {
-                    let _ = io::stdout().write_all(&vm.stdout);
-                    let _ = io::stderr().write_all(&vm.stderr);
-                    eprintln!("{}", e);
-                    ExitCode::from(1)
-                }
-            }
+            run_module(mod_)
         }
+        "build" => cmd_build(&args[1..]),
         "test" => cmd_test(&args[1..]),
         "disasm" => cmd_disasm(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
@@ -371,12 +401,69 @@ fn cmd_test(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_disasm(args: &[String]) -> ExitCode {
-    let Some(path) = args.first() else {
-        eprintln!("error: missing input file for 'disasm'");
-        return ExitCode::from(1);
+fn cmd_build(args: &[String]) -> ExitCode {
+    let mut path: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut contained = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--contained" => contained = true,
+            "-o" => {
+                if i + 1 < args.len() {
+                    i += 1;
+                    out_path = Some(args[i].clone());
+                } else {
+                    eprintln!("error: missing output path for '-o'");
+                    return ExitCode::from(1);
+                }
+            }
+            arg => {
+                if path.is_none() {
+                    path = Some(arg.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let entry_path = match resolve_entry(path.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
     };
-    let prog = match frontend(Path::new(path)) {
+
+    if out_path.is_none() && path.is_none() {
+        if let Ok(manifest) = fs::read_to_string("marsh.toml") {
+            for line in manifest.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("out") {
+                    let val = rest.trim().strip_prefix('=').unwrap_or("").trim().trim_matches('"');
+                    if !val.is_empty() {
+                        out_path = Some(val.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let out = match out_path {
+        Some(o) => PathBuf::from(o),
+        None => {
+            let mut base = entry_path.clone();
+            if contained {
+                base.set_extension("");
+            } else {
+                base.set_extension("mrb");
+            }
+            base
+        }
+    };
+
+    let prog = match frontend(&entry_path) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{}", e);
@@ -384,6 +471,59 @@ fn cmd_disasm(args: &[String]) -> ExitCode {
         }
     };
     let mod_ = match compile(&prog) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let data = match encode(&mod_) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                eprintln!("error: cannot create directory '{}': {}", parent.display(), e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    if contained {
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("error: cannot locate marsh binary: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(e) = bundle::write(&exe, &out, &data) {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+        println!("built self-contained: {}", out.display());
+        return ExitCode::SUCCESS;
+    }
+
+    if let Err(e) = fs::write(&out, &data) {
+        eprintln!("error: cannot write '{}': {}", out.display(), e);
+        return ExitCode::from(1);
+    }
+    println!("built: {}", out.display());
+    ExitCode::SUCCESS
+}
+
+fn cmd_disasm(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("error: missing input file for 'disasm'");
+        return ExitCode::from(1);
+    };
+    let mod_ = match load_module(Path::new(path)) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{}", e);

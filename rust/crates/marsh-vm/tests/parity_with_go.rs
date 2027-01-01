@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use marsh_core::{load_file, Checker};
-use marsh_vm::{compile, Vm};
+use marsh_vm::{bundle, compile, decode, encode, Vm};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -108,4 +108,32 @@ int main() {
 
     assert_eq!(rust_code as i32, go.status.code().unwrap_or(-1));
     assert_eq!(rust_out, String::from_utf8_lossy(&go.stdout).to_string());
+}
+
+#[test]
+fn mrb_codec_and_bundle_round_trip() {
+    let root = repo_root();
+    let loaded = load_file(&root.join("examples/notes_app.mr"), Some(&root.join("std"))).expect("load");
+    let (prog, errs) = Checker::new().check_program(&loaded);
+    assert!(errs.is_empty(), "type errors: {:?}", errs);
+    let mod_ = compile(&prog).expect("compile");
+
+    let bytes = encode(&mod_).expect("encode");
+    let decoded = decode(&bytes).expect("decode");
+    let mut vm = Vm::new(decoded);
+    let code = vm.run().expect("run decoded");
+    let rust_out = String::from_utf8_lossy(&vm.stdout).to_string();
+    let (go_code, go_out, _) = run_go_vm("examples/notes_app.mr");
+    assert_eq!(code as i32, go_code);
+    assert_eq!(rust_out, go_out);
+
+    let runner = std::env::temp_dir().join("marsh_rust_bundle_runner_test");
+    let out = std::env::temp_dir().join("marsh_rust_bundle_out_test");
+    std::fs::write(&runner, b"FAKE_RUNNER_BYTES").unwrap();
+    bundle::write(&runner, &out, &bytes).expect("bundle write");
+    let embedded = bundle::read_embedded(&out).expect("bundle read").expect("has embedded");
+    assert_eq!(embedded, bytes);
+    assert!(bundle::read_embedded(&runner).expect("runner read").is_none());
+    let _ = std::fs::remove_file(&runner);
+    let _ = std::fs::remove_file(&out);
 }
