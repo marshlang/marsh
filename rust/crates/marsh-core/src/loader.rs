@@ -19,9 +19,10 @@ enum VisitState {
     Visited,
 }
 
-struct Loader {
+struct Loader<'a> {
     root_dir: PathBuf,
     std_dir: Option<PathBuf>,
+    overlays: &'a HashMap<PathBuf, String>,
     states: HashMap<PathBuf, VisitState>,
     stack: Vec<PathBuf>,
     decls: Vec<Decl>,
@@ -32,8 +33,21 @@ struct Loader {
 /// Loads `entry_path` and all transitively imported `.mr` files (including `System.*`
 /// and directory package imports like `use System;`) in topological order.
 pub fn load_file(entry_path: &Path, std_dir: Option<&Path>) -> Result<LoadedProgram, String> {
-    let abs_entry = fs::canonicalize(entry_path)
-        .map_err(|e| format!("error: cannot resolve '{}': {}", entry_path.display(), e))?;
+    let empty = HashMap::new();
+    load_file_with_overlays(entry_path, std_dir, &empty)
+}
+
+/// Like `load_file`, but prefers in-memory contents from `overlays` (keyed by
+/// canonical or exact path) over reading files from disk.
+pub fn load_file_with_overlays(
+    entry_path: &Path,
+    std_dir: Option<&Path>,
+    overlays: &HashMap<PathBuf, String>,
+) -> Result<LoadedProgram, String> {
+    let abs_entry = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
+    if !overlays.contains_key(&abs_entry) && !overlays.contains_key(entry_path) && !abs_entry.is_file() {
+        return Err(format!("error: cannot resolve '{}'", entry_path.display()));
+    }
     let root_dir = abs_entry
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -43,6 +57,7 @@ pub fn load_file(entry_path: &Path, std_dir: Option<&Path>) -> Result<LoadedProg
     let mut loader = Loader {
         root_dir,
         std_dir: std_dir.map(|p| p.to_path_buf()),
+        overlays,
         states: HashMap::new(),
         stack: Vec::new(),
         decls: Vec::new(),
@@ -59,7 +74,7 @@ pub fn load_file(entry_path: &Path, std_dir: Option<&Path>) -> Result<LoadedProg
     })
 }
 
-impl Loader {
+impl<'a> Loader<'a> {
     fn visit(&mut self, abs_path: &Path, display_path: &str) -> Result<(), String> {
         match self.states.get(abs_path) {
             Some(VisitState::Visited) => return Ok(()),
@@ -94,8 +109,12 @@ impl Loader {
             None => {}
         }
 
-        let src = fs::read_to_string(abs_path)
-            .map_err(|e| format!("error: cannot read '{}': {}", display_path, e))?;
+        let src = if let Some(text) = self.overlays.get(abs_path) {
+            text.clone()
+        } else {
+            fs::read_to_string(abs_path)
+                .map_err(|e| format!("error: cannot read '{}': {}", display_path, e))?
+        };
 
         let (tokens, lex_errs) = Lexer::new(display_path, &src).tokenize();
         if !lex_errs.is_empty() {
@@ -177,8 +196,8 @@ impl Loader {
         // 1. Exact file match: `Foo/Bar.mr`
         for root in &roots {
             let cand = root.join(&file_rel);
-            if cand.is_file() {
-                let abs = fs::canonicalize(&cand).unwrap_or(cand);
+            let abs = fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
+            if self.overlays.contains_key(&abs) || self.overlays.contains_key(&cand) || cand.is_file() {
                 return Ok(vec![(abs, file_rel.to_string_lossy().to_string())]);
             }
         }

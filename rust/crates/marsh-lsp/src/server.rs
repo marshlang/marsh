@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
 use crate::analysis::{
-    analyze, call_site_at, diag_to_json, encode_semantic_tokens, find_ident_ranges, format_source,
-    is_valid_ident, path_to_uri, receiver_before_dot, word_at, Analysis, SymKind, Symbol,
-    TOKEN_TYPES,
+    analyze_with_overlays, call_site_at, diag_to_json, encode_semantic_tokens, find_ident_ranges,
+    format_source, is_valid_ident, path_to_uri, receiver_before_dot, word_at, Analysis, SymKind,
+    Symbol, TOKEN_TYPES,
 };
 use crate::json::Json;
 use crate::rpc::{read_message, write_message};
@@ -68,7 +68,7 @@ impl Server {
                         let text = td.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         if !uri.is_empty() {
                             self.docs.insert(uri.clone(), text.clone());
-                            let analysis = analyze(&uri, &text);
+                            let analysis = analyze_with_overlays(&uri, &text, &self.docs);
                             self.publish_diagnostics(writer, &uri, &analysis)?;
                             self.analyses.insert(uri, analysis);
                         }
@@ -86,7 +86,7 @@ impl Server {
                             if let Some(text) = last.get("text").and_then(|v| v.as_str()) {
                                 let text = text.to_string();
                                 self.docs.insert(uri.clone(), text.clone());
-                                let analysis = analyze(&uri, &text);
+                                let analysis = analyze_with_overlays(&uri, &text, &self.docs);
                                 self.publish_diagnostics(writer, &uri, &analysis)?;
                                 self.analyses.insert(uri, analysis);
                             }
@@ -101,7 +101,7 @@ impl Server {
                         .unwrap_or("")
                         .to_string();
                     if let Some(text) = self.docs.get(&uri).cloned() {
-                        let analysis = analyze(&uri, &text);
+                        let analysis = analyze_with_overlays(&uri, &text, &self.docs);
                         self.publish_diagnostics(writer, &uri, &analysis)?;
                         self.analyses.insert(uri, analysis);
                     }
@@ -382,7 +382,24 @@ impl Server {
         let Some(sym) = self.find_symbol(uri, &word, recv.as_deref()) else {
             return Json::Null;
         };
-        let target_uri = path_to_uri(&sym.file);
+        let target_uri = if std::path::Path::new(&sym.file).is_relative() {
+            if let Some(cur_path) = crate::analysis::uri_to_path(uri) {
+                if let Some(parent) = cur_path.parent() {
+                    let cand = format!("file://{}", parent.join(&sym.file).to_string_lossy());
+                    if self.docs.contains_key(&cand) {
+                        cand
+                    } else {
+                        path_to_uri(&sym.file)
+                    }
+                } else {
+                    path_to_uri(&sym.file)
+                }
+            } else {
+                path_to_uri(&sym.file)
+            }
+        } else {
+            path_to_uri(&sym.file)
+        };
         let l = sym.line.saturating_sub(1) as i64;
         let c = sym.col.saturating_sub(1) as i64;
         Json::from_pairs([

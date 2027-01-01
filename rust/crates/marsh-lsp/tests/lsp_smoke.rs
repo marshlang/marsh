@@ -224,3 +224,98 @@ int main() {
     // 10. shutdown ack
     assert_eq!(msgs[9].get("id").and_then(|v| v.as_i64()), Some(9));
 }
+
+#[test]
+fn lsp_unsaved_overlay_cross_file_import() {
+    let mut input = Vec::new();
+    let helper_uri = "file:///tmp/marsh_overlay_nonexistent/helper.mr";
+    let main_uri = "file:///tmp/marsh_overlay_nonexistent/main.mr";
+
+    send(
+        &mut input,
+        Json::from_pairs([
+            ("jsonrpc", Json::Str("2.0".to_string())),
+            ("id", Json::int(1)),
+            ("method", Json::Str("initialize".to_string())),
+            ("params", Json::obj()),
+        ]),
+    );
+    // Open helper.mr purely in memory (does not exist on disk).
+    send(
+        &mut input,
+        Json::from_pairs([
+            ("jsonrpc", Json::Str("2.0".to_string())),
+            ("method", Json::Str("textDocument/didOpen".to_string())),
+            (
+                "params",
+                Json::from_pairs([(
+                    "textDocument",
+                    Json::from_pairs([
+                        ("uri", Json::Str(helper_uri.to_string())),
+                        ("text", Json::Str("pub int Double(int x) {\n    return x * 2;\n}\n".to_string())),
+                    ]),
+                )]),
+            ),
+        ]),
+    );
+    // Open main.mr importing helper purely in memory.
+    send(
+        &mut input,
+        Json::from_pairs([
+            ("jsonrpc", Json::Str("2.0".to_string())),
+            ("method", Json::Str("textDocument/didOpen".to_string())),
+            (
+                "params",
+                Json::from_pairs([(
+                    "textDocument",
+                    Json::from_pairs([
+                        ("uri", Json::Str(main_uri.to_string())),
+                        ("text", Json::Str("use helper;\nint main() {\n    return Double(21);\n}\n".to_string())),
+                    ]),
+                )]),
+            ),
+        ]),
+    );
+    send(
+        &mut input,
+        Json::from_pairs([
+            ("jsonrpc", Json::Str("2.0".to_string())),
+            ("id", Json::int(2)),
+            ("method", Json::Str("textDocument/definition".to_string())),
+            (
+                "params",
+                Json::from_pairs([
+                    ("textDocument", Json::from_pairs([("uri", Json::Str(main_uri.to_string()))])),
+                    ("position", Json::from_pairs([("line", Json::int(2)), ("character", Json::int(13))])),
+                ]),
+            ),
+        ]),
+    );
+    send(
+        &mut input,
+        Json::from_pairs([
+            ("jsonrpc", Json::Str("2.0".to_string())),
+            ("method", Json::Str("exit".to_string())),
+        ]),
+    );
+
+    let mut reader = Cursor::new(input);
+    let mut output = Vec::new();
+    let mut server = Server::new();
+    server.serve(&mut reader, &mut output).unwrap();
+
+    let mut out_reader = Cursor::new(output);
+    let mut msgs = Vec::new();
+    while let Some(m) = read_message(&mut out_reader).unwrap() {
+        msgs.push(m);
+    }
+
+    // main.mr diagnostics should be empty (resolved helper.mr from memory).
+    let main_diags = msgs[2].get("params").unwrap().get("diagnostics").unwrap().as_arr().unwrap();
+    assert_eq!(main_diags.len(), 0, "unexpected diagnostics: {:?}", main_diags);
+
+    // definition on Double jumps straight to helper.mr line 0.
+    let def = msgs[3].get("result").unwrap();
+    assert_eq!(def.get("uri").and_then(|v| v.as_str()), Some(helper_uri));
+    assert_eq!(def.get("range").unwrap().get("start").unwrap().get("line").and_then(|v| v.as_i64()), Some(0));
+}

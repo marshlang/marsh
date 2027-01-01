@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use marsh_core::{load_file, Checker};
+use marsh_core::{load_file_with_overlays, Checker};
 use marsh_frontend::ast::{Block, Decl, Expr, ImportDecl, Param, Stmt, TypeRef};
 use marsh_frontend::{Lexer, Parser, Span, TokenKind};
 
@@ -669,6 +669,11 @@ fn parse_error_to_diag(msg: &str, file: &str) -> Diagnostic {
 }
 
 pub fn analyze(uri: &str, text: &str) -> Analysis {
+    let empty = HashMap::new();
+    analyze_with_overlays(uri, text, &empty)
+}
+
+pub fn analyze_with_overlays(uri: &str, text: &str, docs: &HashMap<String, String>) -> Analysis {
     let path = uri_to_path(uri);
     let file_name = path
         .as_ref()
@@ -757,22 +762,22 @@ pub fn analyze(uri: &str, text: &str) -> Analysis {
         })
         .collect();
 
-    // Multi-file load + typecheck via temp sibling file so unsaved edits resolve imports.
+    // Multi-file load + typecheck using in-memory overlays for all open documents.
     let mut loaded_opt = None;
     if let Some(ref real_path) = path {
-        if let Some(parent) = real_path.parent() {
-            let tmp_path = parent.join(format!(".marshd_tmp_{}.mr", std::process::id()));
-            if fs::write(&tmp_path, text).is_ok() {
-                if let Ok(mut loaded) = load_file(&tmp_path, std_dir.as_deref()) {
-                    let tmp_str = tmp_path.to_string_lossy().to_string();
-                    for d in &mut loaded.decls {
-                        remap_decl_file(d, &tmp_str, &file_name);
-                    }
-                    loaded.entry_path = file_name.clone();
-                    loaded_opt = Some(loaded);
-                }
-                let _ = fs::remove_file(&tmp_path);
+        let mut overlays: HashMap<PathBuf, String> = HashMap::new();
+        for (doc_uri, doc_text) in docs {
+            if let Some(dp) = uri_to_path(doc_uri) {
+                let canon = fs::canonicalize(&dp).unwrap_or_else(|_| dp.clone());
+                overlays.insert(canon, doc_text.clone());
+                overlays.insert(dp, doc_text.clone());
             }
+        }
+        let canon_entry = fs::canonicalize(real_path).unwrap_or_else(|_| real_path.clone());
+        overlays.insert(canon_entry, text.to_string());
+        overlays.insert(real_path.clone(), text.to_string());
+        if let Ok(loaded) = load_file_with_overlays(real_path, std_dir.as_deref(), &overlays) {
+            loaded_opt = Some(loaded);
         }
     }
 
@@ -819,37 +824,6 @@ pub fn analyze(uri: &str, text: &str) -> Analysis {
         var_types,
         imports,
         is_type_name: type_names,
-    }
-}
-
-fn remap_span(span: &mut Span, from: &str, to: &str) {
-    if span.file == from {
-        span.file = to.to_string();
-    }
-}
-
-fn remap_decl_file(decl: &mut Decl, from: &str, to: &str) {
-    match decl {
-        Decl::Func(f) => remap_span(&mut f.span, from, to),
-        Decl::Enum(e) => remap_span(&mut e.span, from, to),
-        Decl::Interface(i) => {
-            remap_span(&mut i.span, from, to);
-            for m in &mut i.methods {
-                remap_span(&mut m.span, from, to);
-            }
-        }
-        Decl::Class(c) => {
-            remap_span(&mut c.span, from, to);
-            for f in &mut c.fields {
-                remap_span(&mut f.span, from, to);
-            }
-            for p in &mut c.properties {
-                remap_span(&mut p.span, from, to);
-            }
-            for m in &mut c.methods {
-                remap_span(&mut m.span, from, to);
-            }
-        }
     }
 }
 
