@@ -571,7 +571,7 @@ fn collect_unused_warnings(
     }
 
     // 2. Unused imports.
-    let mut file_symbols: HashMap<String, Vec<String>> = HashMap::new();
+    let mut file_symbols: Vec<(String, String)> = Vec::new();
     for d in all_decls {
         let (f, name) = match d {
             Decl::Class(c) => (&c.span.file, &c.name),
@@ -582,7 +582,7 @@ fn collect_unused_warnings(
         let key = fs::canonicalize(f)
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| f.clone());
-        file_symbols.entry(key).or_default().push(name.clone());
+        file_symbols.push((key, name.clone()));
     }
 
     for imp in imports {
@@ -597,21 +597,35 @@ fn collect_unused_warnings(
         }
         if !used {
             for tf in &imp.target_files {
-                if let Some(syms) = file_symbols.get(tf) {
-                    if syms.iter().any(|s| non_import_idents.contains(s)) {
+                let tf_norm = tf.replace('\\', "/");
+                for (sym_file, sym_name) in &file_symbols {
+                    let sf_norm = sym_file.replace('\\', "/");
+                    let same_file = sf_norm == tf_norm
+                        || tf_norm.ends_with(&format!("/{}", sf_norm))
+                        || sf_norm.ends_with(&format!("/{}", tf_norm));
+                    if same_file && non_import_idents.contains(sym_name) {
                         used = true;
                         break;
                     }
+                }
+                if used {
+                    break;
                 }
             }
         }
         if !used {
             let line = imp.line.saturating_sub(1);
-            let col = imp.col.saturating_sub(1);
+            let src_line = src.lines().nth(line).unwrap_or("");
+            let (col, end_col) = if let Some(pos) = src_line.find(&imp.path) {
+                (pos, pos + imp.path.len())
+            } else {
+                let c = imp.col.saturating_sub(1);
+                (c, c + imp.path.len())
+            };
             diags.push(Diagnostic {
                 line,
                 col,
-                end_col: col + imp.path.len(),
+                end_col,
                 severity: 2,
                 message: format!("unused import '{}'", imp.path),
             });
