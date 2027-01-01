@@ -120,6 +120,52 @@ int64_t marsh_rt_gc_live_count(void) {
     return (int64_t)marsh_gc_live_count(g_gc);
 }
 
+typedef struct {
+    int64_t len;
+    int64_t cap;
+    int64_t* data;
+} MarshList;
+
+int64_t marsh_rt_list_new(int64_t initial_cap) {
+    MarshList* l = (MarshList*)malloc(sizeof(MarshList));
+    int64_t cap = initial_cap < 4 ? 4 : initial_cap;
+    l->len = 0;
+    l->cap = cap;
+    l->data = (int64_t*)calloc((size_t)cap, sizeof(int64_t));
+    return (int64_t)(intptr_t)l;
+}
+
+void marsh_rt_list_push(int64_t list_ptr, int64_t val) {
+    MarshList* l = (MarshList*)(intptr_t)list_ptr;
+    if (!l) return;
+    if (l->len >= l->cap) {
+        l->cap *= 2;
+        l->data = (int64_t*)realloc(l->data, (size_t)l->cap * sizeof(int64_t));
+    }
+    l->data[l->len++] = val;
+}
+
+int64_t marsh_rt_list_get(int64_t list_ptr, int64_t idx) {
+    MarshList* l = (MarshList*)(intptr_t)list_ptr;
+    if (!l) return 0;
+    if (idx < 0) idx += l->len;
+    if (idx < 0 || idx >= l->len) return 0;
+    return l->data[idx];
+}
+
+void marsh_rt_list_set(int64_t list_ptr, int64_t idx, int64_t val) {
+    MarshList* l = (MarshList*)(intptr_t)list_ptr;
+    if (!l) return;
+    if (idx < 0) idx += l->len;
+    if (idx < 0 || idx >= l->len) return;
+    l->data[idx] = val;
+}
+
+int64_t marsh_rt_list_len(int64_t list_ptr) {
+    MarshList* l = (MarshList*)(intptr_t)list_ptr;
+    return l ? l->len : 0;
+}
+
 int64_t marsh_rt_str_concat(int64_t a_ptr, int64_t b_ptr) {
     const char* a = a_ptr ? (const char*)(intptr_t)a_ptr : "";
     const char* b = b_ptr ? (const char*)(intptr_t)b_ptr : "";
@@ -188,6 +234,11 @@ struct RtFuncs {
     eprintln_bool: FuncId,
     eprintln_str: FuncId,
     eprintln_float: FuncId,
+    list_new: FuncId,
+    list_push: FuncId,
+    list_get: FuncId,
+    list_set: FuncId,
+    list_len: FuncId,
 }
 
 #[derive(Clone)]
@@ -243,6 +294,11 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         eprintln_bool: declare_rt(&mut module, "marsh_rt_eprintln_bool", &[types::I64], None)?,
         eprintln_str: declare_rt(&mut module, "marsh_rt_eprintln_str", &[types::I64], None)?,
         eprintln_float: declare_rt(&mut module, "marsh_rt_eprintln_float", &[types::F64], None)?,
+        list_new: declare_rt(&mut module, "marsh_rt_list_new", &[types::I64], Some(types::I64))?,
+        list_push: declare_rt(&mut module, "marsh_rt_list_push", &[types::I64, types::I64], None)?,
+        list_get: declare_rt(&mut module, "marsh_rt_list_get", &[types::I64, types::I64], Some(types::I64))?,
+        list_set: declare_rt(&mut module, "marsh_rt_list_set", &[types::I64, types::I64, types::I64], None)?,
+        list_len: declare_rt(&mut module, "marsh_rt_list_len", &[types::I64], Some(types::I64))?,
     };
 
     // Build class layouts (including inherited fields).
@@ -678,6 +734,22 @@ impl<'a> AotCompiler<'a> {
                     b.ins().call(sf, &[obj_ptr, idx_v, new_val]);
                     Ok(false)
                 }
+                ExprKind::Index { object, index } => {
+                    let list_ptr = self.compile_expr(b, vars, object, ret_ty)?;
+                    let idx_v = self.compile_expr(b, vars, index, ret_ty)?;
+                    let rhs = self.compile_expr(b, vars, value, ret_ty)?;
+                    let new_val = if *op == TokenKind::Assign {
+                        rhs
+                    } else {
+                        let lg = self.module.declare_func_in_func(self.rt.list_get, b.func);
+                        let call = b.ins().call(lg, &[list_ptr, idx_v]);
+                        let lhs = b.inst_results(call)[0];
+                        emit_binary(b, assign_to_bin(*op), lhs, rhs, types::I64)
+                    };
+                    let ls = self.module.declare_func_in_func(self.rt.list_set, b.func);
+                    b.ins().call(ls, &[list_ptr, idx_v, new_val]);
+                    Ok(false)
+                }
                 _ => Err("AOT Phase 2: unsupported assignment target".to_string()),
             },
             Stmt::Expr(e) => {
@@ -798,6 +870,93 @@ impl<'a> AotCompiler<'a> {
                 b.seal_block(exit_bb);
                 Ok(false)
             }
+            Stmt::ForEach {
+                name,
+                iterable,
+                range_start,
+                range_end,
+                body,
+                ..
+            } => {
+                if let (Some(ref rs), Some(ref re)) = (range_start, range_end) {
+                    let start_v = self.compile_expr(b, vars, rs, ret_ty)?;
+                    let end_v = self.compile_expr(b, vars, re, ret_ty)?;
+                    let var = b.declare_var(types::I64);
+                    b.def_var(var, start_v);
+                    vars.insert(name.clone(), (var, types::I64));
+
+                    let header_bb = b.create_block();
+                    let body_bb = b.create_block();
+                    let exit_bb = b.create_block();
+                    b.ins().jump(header_bb, &[]);
+
+                    b.switch_to_block(header_bb);
+                    let cur = b.use_var(var);
+                    let cond = b.ins().icmp(IntCC::SignedLessThan, cur, end_v);
+                    b.ins().brif(cond, body_bb, &[], exit_bb, &[]);
+
+                    b.switch_to_block(body_bb);
+                    b.seal_block(body_bb);
+                    let term = self.compile_block(b, vars, body, ret_ty)?;
+                    if !term {
+                        let c2 = b.use_var(var);
+                        let nxt = b.ins().iadd_imm_s(c2, 1);
+                        b.def_var(var, nxt);
+                        b.ins().jump(header_bb, &[]);
+                    }
+                    b.seal_block(header_bb);
+
+                    b.switch_to_block(exit_bb);
+                    b.seal_block(exit_bb);
+                    return Ok(false);
+                }
+                if let Some(ref it) = iterable {
+                    let list_ptr = self.compile_expr(b, vars, it, ret_ty)?;
+                    let lf = self.module.declare_func_in_func(self.rt.list_len, b.func);
+                    let len_call = b.ins().call(lf, &[list_ptr]);
+                    let len_v = b.inst_results(len_call)[0];
+                    let idx_var = b.declare_var(types::I64);
+                    let zero = b.ins().iconst(types::I64, 0);
+                    b.def_var(idx_var, zero);
+                    let item_ct = match &it.ty {
+                        Type::List(elem) => cl_type(elem),
+                        _ => types::I64,
+                    };
+                    let item_var = b.declare_var(item_ct);
+                    vars.insert(name.clone(), (item_var, item_ct));
+
+                    let header_bb = b.create_block();
+                    let body_bb = b.create_block();
+                    let exit_bb = b.create_block();
+                    b.ins().jump(header_bb, &[]);
+
+                    b.switch_to_block(header_bb);
+                    let cur = b.use_var(idx_var);
+                    let cond = b.ins().icmp(IntCC::SignedLessThan, cur, len_v);
+                    b.ins().brif(cond, body_bb, &[], exit_bb, &[]);
+
+                    b.switch_to_block(body_bb);
+                    b.seal_block(body_bb);
+                    let cur_i = b.use_var(idx_var);
+                    let gf = self.module.declare_func_in_func(self.rt.list_get, b.func);
+                    let gcall = b.ins().call(gf, &[list_ptr, cur_i]);
+                    let item_val = b.inst_results(gcall)[0];
+                    b.def_var(item_var, item_val);
+                    let term = self.compile_block(b, vars, body, ret_ty)?;
+                    if !term {
+                        let c2 = b.use_var(idx_var);
+                        let nxt = b.ins().iadd_imm_s(c2, 1);
+                        b.def_var(idx_var, nxt);
+                        b.ins().jump(header_bb, &[]);
+                    }
+                    b.seal_block(header_bb);
+
+                    b.switch_to_block(exit_bb);
+                    b.seal_block(exit_bb);
+                    return Ok(false);
+                }
+                Ok(false)
+            }
             other => Err(format!("AOT Phase 2 does not yet support statement: {:?}", other)),
         }
     }
@@ -824,6 +983,96 @@ impl<'a> AotCompiler<'a> {
                 let id = self.intern_string(s)?;
                 let gv = self.module.declare_data_in_func(id, b.func);
                 Ok(b.ins().symbol_value(types::I64, gv))
+            }
+            ExprKind::List(elems) => {
+                let cap = b.ins().iconst(types::I64, elems.len() as i64);
+                let nf = self.module.declare_func_in_func(self.rt.list_new, b.func);
+                let call = b.ins().call(nf, &[cap]);
+                let ptr = b.inst_results(call)[0];
+                for e in elems {
+                    let v = self.compile_expr(b, vars, e, ret_ty)?;
+                    let pf = self.module.declare_func_in_func(self.rt.list_push, b.func);
+                    b.ins().call(pf, &[ptr, v]);
+                }
+                Ok(ptr)
+            }
+            ExprKind::Index { object, index } => {
+                let ptr = self.compile_expr(b, vars, object, ret_ty)?;
+                let idx_v = self.compile_expr(b, vars, index, ret_ty)?;
+                let gf = self.module.declare_func_in_func(self.rt.list_get, b.func);
+                let call = b.ins().call(gf, &[ptr, idx_v]);
+                Ok(b.inst_results(call)[0])
+            }
+            ExprKind::Match { subject, arms } => {
+                let subj_val = self.compile_expr(b, vars, subject, ret_ty)?;
+                let ct = cl_type(&ex.ty);
+                let merge_bb = b.create_block();
+                b.append_block_param(merge_bb, ct);
+
+                for arm in arms {
+                    let body_bb = b.create_block();
+                    let next_bb = b.create_block();
+                    if arm.is_wildcard {
+                        if let Some(ref g) = arm.guard {
+                            let gv = self.compile_expr(b, vars, g, ret_ty)?;
+                            b.ins().brif(gv, body_bb, &[], next_bb, &[]);
+                        } else {
+                            b.ins().jump(body_bb, &[]);
+                        }
+                    } else {
+                        let mut matched_any = b.ins().iconst(types::I64, 0);
+                        for p in &arm.patterns {
+                            let pv = self.compile_expr(b, vars, p, ret_ty)?;
+                            let eq = b.ins().icmp(IntCC::Equal, subj_val, pv);
+                            let eq64 = b.ins().uextend(types::I64, eq);
+                            matched_any = b.ins().bor(matched_any, eq64);
+                        }
+                        if let Some(ref g) = arm.guard {
+                            let check_guard_bb = b.create_block();
+                            b.ins().brif(matched_any, check_guard_bb, &[], next_bb, &[]);
+                            b.switch_to_block(check_guard_bb);
+                            b.seal_block(check_guard_bb);
+                            let gv = self.compile_expr(b, vars, g, ret_ty)?;
+                            b.ins().brif(gv, body_bb, &[], next_bb, &[]);
+                        } else {
+                            b.ins().brif(matched_any, body_bb, &[], next_bb, &[]);
+                        }
+                    }
+
+                    b.switch_to_block(body_bb);
+                    b.seal_block(body_bb);
+                    if let Some(ref e) = arm.expr {
+                        let v = self.compile_expr(b, vars, e, ret_ty)?;
+                        b.ins().jump(merge_bb, &[v.into()]);
+                    } else if let Some(ref blk) = arm.block {
+                        let term = self.compile_block(b, vars, blk, ret_ty)?;
+                        if !term {
+                            let z = if ct == types::F64 {
+                                b.ins().f64const(0.0)
+                            } else {
+                                b.ins().iconst(ct, 0)
+                            };
+                            b.ins().jump(merge_bb, &[z.into()]);
+                        }
+                    } else {
+                        let z = b.ins().iconst(ct, 0);
+                        b.ins().jump(merge_bb, &[z.into()]);
+                    }
+
+                    b.switch_to_block(next_bb);
+                    b.seal_block(next_bb);
+                }
+
+                let z = if ct == types::F64 {
+                    b.ins().f64const(0.0)
+                } else {
+                    b.ins().iconst(ct, 0)
+                };
+                b.ins().jump(merge_bb, &[z.into()]);
+
+                b.switch_to_block(merge_bb);
+                b.seal_block(merge_bb);
+                Ok(b.block_params(merge_bb)[0])
             }
             ExprKind::InterpString(parts) => {
                 let mut acc: Option<cranelift_codegen::ir::Value> = None;
@@ -1025,6 +1274,32 @@ impl<'a> AotCompiler<'a> {
             } => {
                 let fname = func_name.as_deref().unwrap_or("");
                 if *is_native {
+                    if fname == "__list_Add" {
+                        let (ptr, val) = if let Some(ref recv) = receiver {
+                            (
+                                self.compile_expr(b, vars, recv, ret_ty)?,
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                            )
+                        } else {
+                            (
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                                self.compile_expr(b, vars, &args[1], ret_ty)?,
+                            )
+                        };
+                        let pf = self.module.declare_func_in_func(self.rt.list_push, b.func);
+                        b.ins().call(pf, &[ptr, val]);
+                        return Ok(b.ins().iconst(types::I64, 0));
+                    }
+                    if fname == "__list_Len" || fname == "system.convert.len" {
+                        let ptr = if let Some(ref recv) = receiver {
+                            self.compile_expr(b, vars, recv, ret_ty)?
+                        } else {
+                            self.compile_expr(b, vars, &args[0], ret_ty)?
+                        };
+                        let lf = self.module.declare_func_in_func(self.rt.list_len, b.func);
+                        let call = b.ins().call(lf, &[ptr]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
                     if let Some(arg) = args.first() {
                         let val = self.compile_expr(b, vars, arg, ret_ty)?;
                         let rt_id = match (fname, &arg.ty) {
