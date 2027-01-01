@@ -17,19 +17,25 @@ Repository guidelines for **Marsh**.
 
 ## Project Overview
 - **Marsh** is a lightweight, fast-compiling, C#-inspired object-oriented programming language with explicit, Zap-style error handling.
-- The compiler and runtime toolchain are written in **Go**.
+- The compiler, bytecode VM, CLI, and LSP (`marshd`) toolchain are written in **Rust** (`rust/`).
 
 ## Architecture Guidelines
 - Maintain a clean shared frontend pipeline:
   `Source -> Lexer -> Parser -> AST -> Typechecker -> Typed IR`
+- Crates under `rust/crates/`:
+  - `marsh-frontend` (lexer, AST, parser)
+  - `marsh-core` (module loader with overlays, Typed IR, typechecker, generics)
+  - `marsh-vm` (bytecode compiler, VM, `.mrb` codec, `--contained` bundler, crypto, regex, HTTP)
+  - `marsh-cli` (`marsh` binary)
+  - `marsh-lsp` (`marshd` LSP server)
 - Initial backend: **Bytecode VM** for fast edit-compile-run cycles and zero external runtime dependencies.
-- Future backend: **NativeAOT** (e.g., lowering Typed IR to C/QBE/Go) for standalone native binaries.
-- Keep the **runtime/stdlib boundary** small and explicit (primitive native functions) so the Bytecode VM and future NativeAOT backend can share the same language semantics.
+- Future backend: **NativeAOT** (e.g., Cranelift) for standalone native binaries.
+- Keep the **runtime/stdlib boundary** small and explicit (`system.*` primitive native functions) so the Bytecode VM and future NativeAOT backend can share the same language semantics.
 - Avoid unnecessary dynamic features (e.g., heavy runtime reflection, `eval`) that complicate AOT compilation or slow down compilation on low-end hardware.
 
 ## Coding Standards
-- Write simple, idiomatic Go with minimal external dependencies.
+- Write simple, idiomatic Rust with minimal (ideally zero) external dependencies.
 - Prefer clarity, predictable performance, and fast compilation over clever abstractions.
-- Run `go test ./...` before committing Go code changes once the Go module exists.
-- Whenever the compiler/VM (`cmd/`, `internal/`) or standard library (`std/`) changes, keep the installed binary and stdlib in `PATH` up to date:
-  `go build -o ~/.local/bin/marsh ./cmd/marsh && rm -rf ~/.local/bin/std && cp -r std ~/.local/bin/std`
+- Run `cargo test --manifest-path rust/Cargo.toml` before committing Rust code changes.
+- Whenever the compiler/VM/LSP (`rust/`) or standard library (`std/`) changes, keep the installed binaries and stdlib in `PATH` up to date:
+  `cargo build --release --manifest-path rust/Cargo.toml && cp rust/target/release/marsh ~/.local/bin/marsh.new && mv ~/.local/bin/marsh.new ~/.local/bin/marsh && cp rust/target/release/marshd ~/.local/bin/marshd.new && mv ~/.local/bin/marshd.new ~/.local/bin/marshd && rm -rf ~/.local/bin/std && cp -r std ~/.local/bin/std`
