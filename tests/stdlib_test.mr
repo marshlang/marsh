@@ -1,4 +1,7 @@
 use System;
+use System.Text.RegularExpressions;
+use System.Security.Cryptography;
+use System.Net.Http;
 
 @test("Collections helpers cover LINQ-style operations")
 void TestCollectionsExpanded() {
@@ -86,4 +89,40 @@ void TestDateTime() {
     var dt = DateTime.FromUnixMs(1704067200000);
     Assert.Eq(dt.ToIsoString(), "2024-01-01T00:00:00Z");
     Assert.Gt(DateTime.NowUnixMs(), 0);
+}
+
+@test("Regex helpers")
+void TestRegex() {
+    Assert.True(Regex.IsMatch("[0-9]+", "abc123"));
+    Assert.False(Regex.IsMatch("^[0-9]+$", "abc123"));
+    Assert.Eq(Regex.Find("[0-9]+", "id=42 ok") ?? "", "42");
+    Assert.Null(Regex.Find("[0-9]+", "no digits"));
+
+    var all = Regex.FindAll("[0-9]+", "a1 b22 c333");
+    Assert.Eq(all.Len(), 3);
+    Assert.Eq(all[2], "333");
+
+    Assert.Eq(Regex.Replace("[0-9]+", "x1 y2", "#"), "x# y#");
+    var parts = Regex.Split("[,;\\s]+", "a, b; c");
+    Assert.Eq(parts.Len(), 3);
+    Assert.Eq(parts[1], "b");
+}
+
+@test("Hash Sha256 and Base64")
+void TestCryptography() {
+    Assert.Eq(Hash.Sha256("hello"), "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+    var enc = Hash.Base64Encode("Marsh 0.1");
+    Assert.Eq(enc, "TWFyc2ggMC4x");
+    Assert.Eq(Hash.Base64Decode(enc), "Marsh 0.1");
+}
+
+@test("HttpClient rejects invalid URL")
+void TestHttpInvalidUrl() {
+    var gotErr = false;
+    HttpClient.Get("not-a-url") or err {
+        if err == HttpError.InvalidUrl {
+            gotErr = true;
+        }
+    };
+    Assert.True(gotErr);
 }
