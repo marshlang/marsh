@@ -2,12 +2,18 @@ package vm
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -903,6 +909,97 @@ func (v *VM) callNative(name string, args []bytecode.Value) (bytecode.Value, err
 			return bytecode.IntValue(lo), nil
 		}
 		return bytecode.IntValue(lo + rand.Int64N(hi-lo)), nil
+
+	// Regular expressions (System.Text.RegularExpressions).
+	case "regexIsMatch":
+		re, err := regexp.Compile(args[0].Str)
+		if err != nil {
+			return bytecode.BoolValue(false), nil
+		}
+		return bytecode.BoolValue(re.MatchString(args[1].Str)), nil
+	case "regexFind":
+		re, err := regexp.Compile(args[0].Str)
+		if err != nil {
+			return bytecode.NullValue(), nil
+		}
+		loc := re.FindStringIndex(args[1].Str)
+		if loc == nil {
+			return bytecode.NullValue(), nil
+		}
+		return bytecode.StringValue(args[1].Str[loc[0]:loc[1]]), nil
+	case "regexFindAll":
+		re, err := regexp.Compile(args[0].Str)
+		if err != nil {
+			return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{}}, nil
+		}
+		matches := re.FindAllString(args[1].Str, -1)
+		items := make([]bytecode.Value, len(matches))
+		for i, s := range matches {
+			items[i] = bytecode.StringValue(s)
+		}
+		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: items}}, nil
+	case "regexReplace":
+		re, err := regexp.Compile(args[0].Str)
+		if err != nil {
+			return bytecode.StringValue(args[1].Str), nil
+		}
+		return bytecode.StringValue(re.ReplaceAllString(args[1].Str, args[2].Str)), nil
+	case "regexSplit":
+		re, err := regexp.Compile(args[0].Str)
+		if err != nil {
+			return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: []bytecode.Value{bytecode.StringValue(args[1].Str)}}}, nil
+		}
+		parts := re.Split(args[1].Str, -1)
+		items := make([]bytecode.Value, len(parts))
+		for i, s := range parts {
+			items[i] = bytecode.StringValue(s)
+		}
+		return bytecode.Value{Kind: bytecode.ValList, List: &bytecode.ListVal{Items: items}}, nil
+
+	// HTTP client primitives (System.Net.Http).
+	case "httpGet":
+		if _, err := url.ParseRequestURI(args[0].Str); err != nil {
+			return bytecode.ErrorValue(bytecode.EnumValue("HttpError", "InvalidUrl", 0)), nil
+		}
+		client := &http.Client{Timeout: 15 * time.Second}
+		resp, err := client.Get(args[0].Str)
+		if err != nil {
+			return bytecode.ErrorValue(bytecode.EnumValue("HttpError", "RequestFailed", 1)), nil
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return bytecode.ErrorValue(bytecode.EnumValue("HttpError", "RequestFailed", 1)), nil
+		}
+		return bytecode.StringValue(string(body)), nil
+	case "httpPost":
+		if _, err := url.ParseRequestURI(args[0].Str); err != nil {
+			return bytecode.ErrorValue(bytecode.EnumValue("HttpError", "InvalidUrl", 0)), nil
+		}
+		client := &http.Client{Timeout: 15 * time.Second}
+		resp, err := client.Post(args[0].Str, args[1].Str, strings.NewReader(args[2].Str))
+		if err != nil {
+			return bytecode.ErrorValue(bytecode.EnumValue("HttpError", "RequestFailed", 1)), nil
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return bytecode.ErrorValue(bytecode.EnumValue("HttpError", "RequestFailed", 1)), nil
+		}
+		return bytecode.StringValue(string(body)), nil
+
+	// Hashing and Base64 primitives (System.Security.Cryptography).
+	case "sha256Hex":
+		sum := sha256.Sum256([]byte(args[0].Str))
+		return bytecode.StringValue(hex.EncodeToString(sum[:])), nil
+	case "base64Encode":
+		return bytecode.StringValue(base64.StdEncoding.EncodeToString([]byte(args[0].Str))), nil
+	case "base64Decode":
+		dec, err := base64.StdEncoding.DecodeString(args[0].Str)
+		if err != nil {
+			return bytecode.StringValue(""), nil
+		}
+		return bytecode.StringValue(string(dec)), nil
 
 	// Concurrency primitives: Task<T> and Chan<T>.
 	case "__task_Await":
