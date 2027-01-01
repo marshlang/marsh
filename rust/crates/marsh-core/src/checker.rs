@@ -1,0 +1,1063 @@
+use std::collections::HashMap;
+
+use marsh_frontend::ast::{self, Decl, Visibility};
+use marsh_frontend::{Span, TokenKind};
+
+use crate::ir::*;
+use crate::loader::LoadedProgram;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckError {
+    pub span: Span,
+    pub message: String,
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: type error: {}", self.span, self.message)
+    }
+}
+
+struct Scope {
+    vars: HashMap<String, Type>,
+    parent: Option<Box<Scope>>,
+}
+
+impl Scope {
+    fn new() -> Self {
+        Self {
+            vars: HashMap::new(),
+            parent: None,
+        }
+    }
+
+    fn child(parent: Scope) -> Self {
+        Self {
+            vars: HashMap::new(),
+            parent: Some(Box::new(parent)),
+        }
+    }
+
+    fn into_parent(self) -> Scope {
+        *self.parent.unwrap()
+    }
+
+    fn define(&mut self, name: impl Into<String>, ty: Type) {
+        self.vars.insert(name.into(), ty);
+    }
+
+    fn lookup(&self, name: &str) -> Option<&Type> {
+        if let Some(t) = self.vars.get(name) {
+            Some(t)
+        } else if let Some(p) = &self.parent {
+            p.lookup(name)
+        } else {
+            None
+        }
+    }
+}
+
+pub struct Checker {
+    prog: Program,
+    errors: Vec<CheckError>,
+    cur_class: Option<String>,
+    cur_ret_type: Type,
+    class_asts: Vec<ast::ClassDecl>,
+    func_asts: Vec<ast::FuncDecl>,
+}
+
+impl Default for Checker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Checker {
+    pub fn new() -> Self {
+        Self {
+            prog: Program::default(),
+            errors: Vec::new(),
+            cur_class: None,
+            cur_ret_type: Type::Void,
+            class_asts: Vec::new(),
+            func_asts: Vec::new(),
+        }
+    }
+
+    fn add_error(&mut self, span: &Span, msg: impl Into<String>) {
+        self.errors.push(CheckError {
+            span: span.clone(),
+            message: msg.into(),
+        });
+    }
+
+    pub fn check_program(mut self, loaded: &LoadedProgram) -> (Program, Vec<CheckError>) {
+        // Pass 1: register top-level type & function declarations.
+        for decl in &loaded.decls {
+            match decl {
+                Decl::Enum(d) => self.register_enum(d),
+                Decl::Interface(d) => self.register_interface(d),
+                Decl::Class(d) => self.register_class(d),
+                Decl::Func(d) => self.register_func(d),
+            }
+        }
+
+        // Pass 2: resolve interface methods, class fields & method signatures.
+        let mut iface_asts = Vec::new();
+        for decl in &loaded.decls {
+            if let Decl::Interface(d) = decl {
+                iface_asts.push(d.clone());
+            }
+        }
+        for d in &iface_asts {
+            let mut methods = HashMap::new();
+            for m in &d.methods {
+                let params = self.resolve_params(&m.params);
+                let ret = self.resolve_type(&m.return_type);
+                methods.insert(
+                    m.name.clone(),
+                    MethodSig {
+                        name: m.name.clone(),
+                        params,
+                        return_type: ret,
+                    },
+                );
+            }
+            if let Some(iface) = self.prog.interfaces.get_mut(&d.name) {
+                iface.methods = methods;
+            }
+        }
+
+        let class_asts = self.class_asts.clone();
+        for d in &class_asts {
+            self.resolve_class_header(d);
+        }
+
+        let func_asts = self.func_asts.clone();
+        for d in &func_asts {
+            if !d.type_params.is_empty() {
+                continue;
+            }
+            let params = self.resolve_params(&d.params);
+            let ret = self.resolve_type(&d.return_type);
+            if let Some(fn_def) = self.prog.functions.get_mut(&d.name) {
+                fn_def.params = params;
+                fn_def.return_type = ret;
+            }
+        }
+
+        // Pass 3: check class method bodies and top-level function bodies.
+        for d in &class_asts {
+            if !d.type_params.is_empty() {
+                continue;
+            }
+            self.cur_class = Some(d.name.clone());
+            let mut checked_methods = Vec::new();
+            for md in &d.methods {
+                if !md.type_params.is_empty() {
+                    continue;
+                }
+                let params = self.resolve_params(&md.params);
+                let ret = self.resolve_type(&md.return_type);
+                self.cur_ret_type = ret.clone();
+                let body = md.body.as_ref().map(|b| {
+                    let mut sc = Scope::new();
+                    for p in &params {
+                        sc.define(p.name.clone(), p.ty.clone());
+                    }
+                    self.check_block(b, &mut sc)
+                });
+                checked_methods.push((md.name.clone(), body));
+            }
+            if let Some(cls) = self.prog.classes.get_mut(&d.name) {
+                for (mname, body) in checked_methods {
+                    if let Some(m) = cls.methods.iter_mut().find(|m| m.name == mname) {
+                        m.body = body;
+                    }
+                }
+            }
+        }
+        self.cur_class = None;
+
+        for d in &func_asts {
+            if !d.type_params.is_empty() {
+                continue;
+            }
+            let params = self.resolve_params(&d.params);
+            let ret = self.resolve_type(&d.return_type);
+            self.cur_ret_type = ret;
+            let mut sc = Scope::new();
+            for p in &params {
+                sc.define(p.name.clone(), p.ty.clone());
+            }
+            let body = self.check_block(&d.body, &mut sc);
+            if let Some(fn_def) = self.prog.functions.get_mut(&d.name) {
+                fn_def.body = body;
+            }
+        }
+
+        (self.prog, self.errors)
+    }
+
+    fn register_enum(&mut self, d: &ast::EnumDecl) {
+        if self.prog.enums.contains_key(&d.name) {
+            self.add_error(&d.span, format!("duplicate enum '{}'", d.name));
+            return;
+        }
+        let mut variants = HashMap::new();
+        for (i, v) in d.variants.iter().enumerate() {
+            variants.insert(v.clone(), i);
+        }
+        self.prog.enums.insert(
+            d.name.clone(),
+            EnumDef {
+                name: d.name.clone(),
+                visibility: d.visibility,
+                is_error: d.is_error,
+                variants,
+                order: d.variants.clone(),
+            },
+        );
+    }
+
+    fn register_interface(&mut self, d: &ast::InterfaceDecl) {
+        if self.prog.interfaces.contains_key(&d.name) {
+            self.add_error(&d.span, format!("duplicate interface '{}'", d.name));
+            return;
+        }
+        self.prog.interfaces.insert(
+            d.name.clone(),
+            InterfaceDef {
+                name: d.name.clone(),
+                visibility: d.visibility,
+                methods: HashMap::new(),
+            },
+        );
+    }
+
+    fn register_class(&mut self, d: &ast::ClassDecl) {
+        if self.prog.classes.contains_key(&d.name) {
+            self.add_error(&d.span, format!("duplicate class '{}'", d.name));
+            return;
+        }
+        self.prog.classes.insert(
+            d.name.clone(),
+            ClassDef {
+                name: d.name.clone(),
+                visibility: d.visibility,
+                is_abstract: d.is_abstract,
+                is_record: d.is_record,
+                base: None,
+                interfaces: Vec::new(),
+                fields: Vec::new(),
+                methods: Vec::new(),
+            },
+        );
+        self.prog.class_order.push(d.name.clone());
+        self.class_asts.push(d.clone());
+    }
+
+    fn register_func(&mut self, d: &ast::FuncDecl) {
+        if self.prog.functions.contains_key(&d.name) {
+            return;
+        }
+        self.prog.functions.insert(
+            d.name.clone(),
+            FuncDef {
+                name: d.name.clone(),
+                module: d.span.file.clone(),
+                visibility: d.visibility,
+                is_test: d.is_test,
+                test_name: d.test_name.clone(),
+                is_skip: d.is_skip,
+                skip_reason: d.skip_reason.clone(),
+                params: Vec::new(),
+                return_type: Type::Void,
+                body: Block { stmts: Vec::new() },
+            },
+        );
+        self.prog.func_order.push(d.name.clone());
+        self.func_asts.push(d.clone());
+    }
+
+    fn resolve_class_header(&mut self, d: &ast::ClassDecl) {
+        if !d.type_params.is_empty() {
+            return;
+        }
+        let mut base = None;
+        let mut interfaces = Vec::new();
+        for b in &d.bases {
+            if self.prog.interfaces.contains_key(&b.name) {
+                interfaces.push(b.name.clone());
+            } else if self.prog.classes.contains_key(&b.name) {
+                base = Some(b.name.clone());
+            }
+        }
+
+        let mut fields = Vec::new();
+        for p in &d.primary_params {
+            let ty = self.resolve_type(&p.ty);
+            fields.push(FieldDef {
+                name: p.name.clone(),
+                owner: d.name.clone(),
+                ty,
+                visibility: p.visibility.unwrap_or(Visibility::Public),
+                is_static: false,
+                init: None,
+            });
+        }
+        for f in &d.fields {
+            let ty = self.resolve_type(&f.ty);
+            fields.push(FieldDef {
+                name: f.name.clone(),
+                owner: d.name.clone(),
+                ty,
+                visibility: f.visibility,
+                is_static: f.is_static,
+                init: None,
+            });
+        }
+        for pr in &d.properties {
+            let ty = self.resolve_type(&pr.ty);
+            if pr.computed.is_none() {
+                fields.push(FieldDef {
+                    name: pr.name.clone(),
+                    owner: d.name.clone(),
+                    ty,
+                    visibility: pr.visibility,
+                    is_static: false,
+                    init: None,
+                });
+            }
+        }
+
+        let mut methods = Vec::new();
+        for md in &d.methods {
+            if !md.type_params.is_empty() {
+                continue;
+            }
+            let params = self.resolve_params(&md.params);
+            let ret = self.resolve_type(&md.return_type);
+            methods.push(MethodDef {
+                name: md.name.clone(),
+                owner: d.name.clone(),
+                visibility: md.visibility,
+                is_static: md.is_static,
+                is_abstract: md.is_abstract,
+                is_virtual: md.is_virtual,
+                is_override: md.is_override,
+                is_extern: md.is_extern,
+                native_name: md.native_name.clone(),
+                params,
+                return_type: ret,
+                body: None,
+            });
+        }
+
+        if let Some(cls) = self.prog.classes.get_mut(&d.name) {
+            cls.base = base;
+            cls.interfaces = interfaces;
+            cls.fields = fields;
+            cls.methods = methods;
+        }
+    }
+
+    fn resolve_params(&mut self, params: &[ast::Param]) -> Vec<Param> {
+        params
+            .iter()
+            .map(|p| Param {
+                name: p.name.clone(),
+                ty: self.resolve_type(&p.ty),
+                is_this: p.is_this,
+            })
+            .collect()
+    }
+
+    fn resolve_type(&mut self, r: &ast::TypeRef) -> Type {
+        if !r.tuple_args.is_empty() {
+            let elems: Vec<Type> = r.tuple_args.iter().map(|t| self.resolve_type(t)).collect();
+            let mut ty = Type::Tuple(elems);
+            if r.nullable {
+                ty = Type::Nullable(Box::new(ty));
+            }
+            if let Some(e) = &r.err_type {
+                let et = self.resolve_type(e);
+                ty = Type::ErrorUnion { value: Box::new(ty), err: Box::new(et) };
+            }
+            return ty;
+        }
+
+        let mut base = match r.name.as_str() {
+            "void" => Type::Void,
+            "int" => Type::Int,
+            "float" => Type::Float,
+            "bool" => Type::Bool,
+            "char" => Type::Char,
+            "string" => Type::String,
+            "any" => Type::Any,
+            "List" => {
+                let elem = r.type_args.first().map(|t| self.resolve_type(t)).unwrap_or(Type::Any);
+                Type::List(Box::new(elem))
+            }
+            "Map" => {
+                let k = r.type_args.first().map(|t| self.resolve_type(t)).unwrap_or(Type::Any);
+                let v = r.type_args.get(1).map(|t| self.resolve_type(t)).unwrap_or(Type::Any);
+                Type::Map(Box::new(k), Box::new(v))
+            }
+            "Task" => {
+                let elem = r.type_args.first().map(|t| self.resolve_type(t)).unwrap_or(Type::Void);
+                Type::Task(Box::new(elem))
+            }
+            "Chan" => {
+                let elem = r.type_args.first().map(|t| self.resolve_type(t)).unwrap_or(Type::Any);
+                Type::Chan(Box::new(elem))
+            }
+            "Func" => {
+                let mut resolved: Vec<Type> = r.type_args.iter().map(|t| self.resolve_type(t)).collect();
+                let ret = resolved.pop().unwrap_or(Type::Void);
+                Type::Func { params: resolved, ret: Box::new(ret) }
+            }
+            name => {
+                if let Some(e) = self.prog.enums.get(name) {
+                    if e.is_error {
+                        Type::ErrorEnum(name.to_string())
+                    } else {
+                        Type::Enum(name.to_string())
+                    }
+                } else if self.prog.interfaces.contains_key(name) {
+                    Type::Interface(name.to_string())
+                } else if self.prog.classes.contains_key(name) {
+                    Type::Class(name.to_string())
+                } else {
+                    self.add_error(&r.span, format!("unknown type '{}'", name));
+                    Type::Invalid
+                }
+            }
+        };
+
+        if r.nullable {
+            base = Type::Nullable(Box::new(base));
+        }
+        if let Some(e) = &r.err_type {
+            let et = self.resolve_type(e);
+            base = Type::ErrorUnion { value: Box::new(base), err: Box::new(et) };
+        }
+        base
+    }
+
+    fn is_assignable(&self, target: &Type, value: &Type) -> bool {
+        if target == value || target.is_invalid() || value.is_invalid() {
+            return true;
+        }
+        if matches!(target, Type::Any) {
+            return true;
+        }
+        if let Type::Nullable(elem) = target {
+            if matches!(value, Type::Null) || self.is_assignable(elem, value) {
+                return true;
+            }
+        }
+        if let Type::ErrorUnion { value: tv, .. } = target {
+            if self.is_assignable(tv, value) {
+                return true;
+            }
+        }
+        if let (Type::Class(c_name), Type::Interface(i_name)) = (value, target) {
+            if let Some(cls) = self.prog.classes.get(c_name) {
+                if cls.interfaces.contains(i_name) {
+                    return true;
+                }
+            }
+        }
+        matches!((target, value), (Type::Float, Type::Int))
+    }
+
+    fn check_block(&mut self, b: &ast::Block, sc: &mut Scope) -> Block {
+        let stmts = b.stmts.iter().map(|s| self.check_stmt(s, sc)).collect();
+        Block { stmts }
+    }
+
+    fn check_stmt(&mut self, st: &ast::Stmt, sc: &mut Scope) -> Stmt {
+        match st {
+            ast::Stmt::Block(b) => {
+                let mut inner = Scope::child(std::mem::replace(sc, Scope::new()));
+                let blk = self.check_block(b, &mut inner);
+                *sc = inner.into_parent();
+                Stmt::Block(blk)
+            }
+            ast::Stmt::VarDecl { span, ty, name, names, init } => {
+                let init_ir = init.as_ref().map(|e| self.check_expr(e, sc));
+                if !names.is_empty() {
+                    let elem_types = match init_ir.as_ref().map(|e| &e.ty) {
+                        Some(Type::Tuple(ts)) => ts.clone(),
+                        _ => Vec::new(),
+                    };
+                    for (i, n) in names.iter().enumerate() {
+                        let t = elem_types.get(i).cloned().unwrap_or(Type::Any);
+                        sc.define(n.clone(), t);
+                    }
+                    return Stmt::VarDecl {
+                        name: String::new(),
+                        names: names.clone(),
+                        ty: Type::Void,
+                        init: init_ir,
+                    };
+                }
+                let final_ty = if let Some(tr) = ty {
+                    let declared = self.resolve_type(tr);
+                    if let Some(ref ie) = init_ir {
+                        if !self.is_assignable(&declared, &ie.ty) {
+                            self.add_error(
+                                span,
+                                format!("cannot assign '{}' to '{}'", ie.ty, declared),
+                            );
+                        }
+                    }
+                    declared
+                } else if let Some(ref ie) = init_ir {
+                    ie.ty.clone()
+                } else {
+                    Type::Any
+                };
+                sc.define(name.clone(), final_ty.clone());
+                Stmt::VarDecl {
+                    name: name.clone(),
+                    names: Vec::new(),
+                    ty: final_ty,
+                    init: init_ir,
+                }
+            }
+            ast::Stmt::Assign { target, op, value, .. } => {
+                let t = self.check_expr(target, sc);
+                let v = self.check_expr(value, sc);
+                Stmt::Assign { target: t, op: *op, value: v }
+            }
+            ast::Stmt::Expr { expr, .. } => Stmt::Expr(self.check_expr(expr, sc)),
+            ast::Stmt::If { cond, then_block, else_stmt, .. } => {
+                let c = self.check_expr(cond, sc);
+                let t = self.check_block(then_block, sc);
+                let e = else_stmt.as_ref().map(|s| Box::new(self.check_stmt(s, sc)));
+                Stmt::If { cond: c, then_block: t, else_stmt: e }
+            }
+            ast::Stmt::While { cond, body, .. } => {
+                let c = self.check_expr(cond, sc);
+                let b = self.check_block(body, sc);
+                Stmt::While { cond: c, body: b }
+            }
+            ast::Stmt::For { init, cond, post, body, .. } => {
+                let i = init.as_ref().map(|s| Box::new(self.check_stmt(s, sc)));
+                let c = cond.as_ref().map(|e| self.check_expr(e, sc));
+                let p = post.as_ref().map(|s| Box::new(self.check_stmt(s, sc)));
+                let b = self.check_block(body, sc);
+                Stmt::For { init: i, cond: c, post: p, body: b }
+            }
+            ast::Stmt::ForEach { name, iterable, body, .. } => {
+                if let ast::Expr::Range { start, end, .. } = iterable {
+                    let s = self.check_expr(start, sc);
+                    let e = self.check_expr(end, sc);
+                    sc.define(name.clone(), Type::Int);
+                    let b = self.check_block(body, sc);
+                    return Stmt::ForEach {
+                        name: name.clone(),
+                        elem_type: Type::Int,
+                        iterable: None,
+                        range_start: Some(s),
+                        range_end: Some(e),
+                        body: b,
+                    };
+                }
+                let it = self.check_expr(iterable, sc);
+                let elem_ty = match &it.ty {
+                    Type::List(e) | Type::Chan(e) => (**e).clone(),
+                    Type::String => Type::Char,
+                    _ => Type::Any,
+                };
+                sc.define(name.clone(), elem_ty.clone());
+                let b = self.check_block(body, sc);
+                Stmt::ForEach {
+                    name: name.clone(),
+                    elem_type: elem_ty,
+                    iterable: Some(it),
+                    range_start: None,
+                    range_end: None,
+                    body: b,
+                }
+            }
+            ast::Stmt::Return { span, value } => {
+                let v = value.as_ref().map(|e| self.check_expr(e, sc));
+                if let Some(ref expr) = v {
+                    if !self.is_assignable(&self.cur_ret_type, &expr.ty) {
+                        self.add_error(
+                            span,
+                            format!(
+                                "cannot return '{}' from function returning '{}'",
+                                expr.ty, self.cur_ret_type
+                            ),
+                        );
+                    }
+                }
+                Stmt::Return(v)
+            }
+            ast::Stmt::Fail { span, value } => {
+                let v = self.check_expr(value, sc);
+                if !self.cur_ret_type.is_error_union() {
+                    self.add_error(
+                        span,
+                        "'fail' can only be used in functions returning an error union T!E",
+                    );
+                }
+                Stmt::Fail(v)
+            }
+            ast::Stmt::Defer { stmt, .. } => Stmt::Defer(Box::new(self.check_stmt(stmt, sc))),
+            ast::Stmt::Break(_) => Stmt::Break,
+            ast::Stmt::Continue(_) => Stmt::Continue,
+        }
+    }
+
+    fn lookup_field(&self, cls_name: &str, name: &str) -> Option<FieldDef> {
+        let mut cur = Some(cls_name.to_string());
+        while let Some(cn) = cur {
+            if let Some(cls) = self.prog.classes.get(&cn) {
+                if let Some(f) = cls.fields.iter().find(|f| f.name == name) {
+                    return Some(f.clone());
+                }
+                cur = cls.base.clone();
+            } else {
+                break;
+            }
+        }
+        None
+    }
+
+    fn lookup_method(&self, cls_name: &str, name: &str) -> Option<MethodDef> {
+        let mut cur = Some(cls_name.to_string());
+        while let Some(cn) = cur {
+            if let Some(cls) = self.prog.classes.get(&cn) {
+                if let Some(m) = cls.methods.iter().find(|m| m.name == name) {
+                    return Some(m.clone());
+                }
+                cur = cls.base.clone();
+            } else {
+                break;
+            }
+        }
+        None
+    }
+
+    fn check_expr(&mut self, ex: &ast::Expr, sc: &mut Scope) -> Expr {
+        let sp = ex.span().clone();
+        match ex {
+            ast::Expr::Int { value, .. } => Expr { span: sp, ty: Type::Int, kind: ExprKind::Int(*value) },
+            ast::Expr::Float { value, .. } => Expr { span: sp, ty: Type::Float, kind: ExprKind::Float(*value) },
+            ast::Expr::String { value, .. } => Expr { span: sp, ty: Type::String, kind: ExprKind::String(value.clone()) },
+            ast::Expr::Char { value, .. } => Expr { span: sp, ty: Type::Char, kind: ExprKind::Char(*value) },
+            ast::Expr::Bool { value, .. } => Expr { span: sp, ty: Type::Bool, kind: ExprKind::Bool(*value) },
+            ast::Expr::Null(_) => Expr { span: sp, ty: Type::Null, kind: ExprKind::Null },
+            ast::Expr::This(_) => {
+                let ty = self.cur_class.clone().map(Type::Class).unwrap_or(Type::Invalid);
+                Expr { span: sp, ty, kind: ExprKind::This }
+            }
+            ast::Expr::Ident { name, .. } => {
+                if let Some(t) = sc.lookup(name) {
+                    return Expr { span: sp, ty: t.clone(), kind: ExprKind::VarRef(name.clone()) };
+                }
+                if let Some(ref cn) = self.cur_class.clone() {
+                    if let Some(f) = self.lookup_field(cn, name) {
+                        if f.is_static {
+                            return Expr {
+                                span: sp,
+                                ty: f.ty,
+                                kind: ExprKind::StaticFieldRef { owner: f.owner, name: f.name },
+                            };
+                        }
+                        return Expr {
+                            span: sp,
+                            ty: f.ty,
+                            kind: ExprKind::FieldRef { object: None, owner: f.owner, name: f.name, safe: false },
+                        };
+                    }
+                }
+                self.add_error(&sp, format!("undefined identifier '{}'", name));
+                Expr { span: sp, ty: Type::Invalid, kind: ExprKind::VarRef(name.clone()) }
+            }
+            ast::Expr::InterpString { parts, .. } => {
+                let ir_parts = parts
+                    .iter()
+                    .map(|p| match p {
+                        ast::InterpPart::Text(t) => InterpPart::Text(t.clone()),
+                        ast::InterpPart::Expr(e) => InterpPart::Expr(self.check_expr(e, sc)),
+                    })
+                    .collect();
+                Expr { span: sp, ty: Type::String, kind: ExprKind::InterpString(ir_parts) }
+            }
+            ast::Expr::List { elements, .. } => {
+                let elems: Vec<Expr> = elements.iter().map(|e| self.check_expr(e, sc)).collect();
+                let elem_ty = elems.first().map(|e| e.ty.clone()).unwrap_or(Type::Any);
+                Expr { span: sp, ty: Type::List(Box::new(elem_ty)), kind: ExprKind::List(elems) }
+            }
+            ast::Expr::Map { entries, .. } => {
+                let pairs: Vec<(Expr, Expr)> = entries
+                    .iter()
+                    .map(|(k, v)| (self.check_expr(k, sc), self.check_expr(v, sc)))
+                    .collect();
+                let (kt, vt) = pairs
+                    .first()
+                    .map(|(k, v)| (k.ty.clone(), v.ty.clone()))
+                    .unwrap_or((Type::Any, Type::Any));
+                Expr { span: sp, ty: Type::Map(Box::new(kt), Box::new(vt)), kind: ExprKind::Map(pairs) }
+            }
+            ast::Expr::Tuple { elements, .. } => {
+                let elems: Vec<Expr> = elements.iter().map(|e| self.check_expr(e, sc)).collect();
+                let ts = elems.iter().map(|e| e.ty.clone()).collect();
+                Expr { span: sp, ty: Type::Tuple(ts), kind: ExprKind::Tuple(elems) }
+            }
+            ast::Expr::Unary { op, expr, .. } => {
+                let e = self.check_expr(expr, sc);
+                let ty = if *op == TokenKind::Bang { Type::Bool } else { e.ty.clone() };
+                Expr { span: sp, ty, kind: ExprKind::Unary { op: *op, expr: Box::new(e) } }
+            }
+            ast::Expr::IncDec { op, target, prefix, .. } => {
+                let t = self.check_expr(target, sc);
+                Expr {
+                    span: sp,
+                    ty: t.ty.clone(),
+                    kind: ExprKind::IncDec { op: *op, target: Box::new(t), prefix: *prefix },
+                }
+            }
+            ast::Expr::Binary { left, op, right, .. } => {
+                let l = self.check_expr(left, sc);
+                let r = self.check_expr(right, sc);
+                let ty = match op {
+                    TokenKind::Eq
+                    | TokenKind::Neq
+                    | TokenKind::Lt
+                    | TokenKind::Lte
+                    | TokenKind::Gt
+                    | TokenKind::Gte
+                    | TokenKind::And
+                    | TokenKind::OrOp => Type::Bool,
+                    TokenKind::Coalesce => r.ty.clone(),
+                    _ => l.ty.clone(),
+                };
+                Expr { span: sp, ty, kind: ExprKind::Binary { left: Box::new(l), op: *op, right: Box::new(r) } }
+            }
+            ast::Expr::Ternary { cond, then_expr, else_expr, .. } => {
+                let c = self.check_expr(cond, sc);
+                let t = self.check_expr(then_expr, sc);
+                let e = self.check_expr(else_expr, sc);
+                Expr {
+                    span: sp,
+                    ty: t.ty.clone(),
+                    kind: ExprKind::Ternary { cond: Box::new(c), then_expr: Box::new(t), else_expr: Box::new(e) },
+                }
+            }
+            ast::Expr::Member { object, name, safe, .. } => {
+                if let ast::Expr::Ident { name: obj_name, .. } = object.as_ref() {
+                    if sc.lookup(obj_name).is_none() {
+                        if let Some(en) = self.prog.enums.get(obj_name) {
+                            if let Some(&ord) = en.variants.get(name) {
+                                let ty = if en.is_error {
+                                    Type::ErrorEnum(en.name.clone())
+                                } else {
+                                    Type::Enum(en.name.clone())
+                                };
+                                return Expr {
+                                    span: sp,
+                                    ty,
+                                    kind: ExprKind::EnumVariant {
+                                        enum_name: en.name.clone(),
+                                        variant: name.clone(),
+                                        ordinal: ord,
+                                    },
+                                };
+                            }
+                        }
+                        if let Some(f) = self.lookup_field(obj_name, name) {
+                            if f.is_static {
+                                return Expr {
+                                    span: sp,
+                                    ty: f.ty,
+                                    kind: ExprKind::StaticFieldRef { owner: f.owner, name: f.name },
+                                };
+                            }
+                        }
+                    }
+                }
+                let obj = self.check_expr(object, sc);
+                let obj_ty = match &obj.ty {
+                    Type::Nullable(inner) if *safe => (**inner).clone(),
+                    other => other.clone(),
+                };
+                let ty = match obj_ty {
+                    Type::Class(ref cn) => self
+                        .lookup_field(cn, name)
+                        .map(|f| f.ty)
+                        .unwrap_or(Type::Invalid),
+                    Type::Tuple(ref ts) if name.starts_with("Item") => {
+                        let idx = name[4..].parse::<usize>().unwrap_or(0);
+                        ts.get(idx.saturating_sub(1)).cloned().unwrap_or(Type::Invalid)
+                    }
+                    _ => Type::Any,
+                };
+                let final_ty = if *safe { Type::Nullable(Box::new(ty)) } else { ty };
+                Expr {
+                    span: sp,
+                    ty: final_ty,
+                    kind: ExprKind::FieldRef {
+                        object: Some(Box::new(obj)),
+                        owner: String::new(),
+                        name: name.clone(),
+                        safe: *safe,
+                    },
+                }
+            }
+            ast::Expr::Index { object, index, .. } => {
+                let obj = self.check_expr(object, sc);
+                let idx = self.check_expr(index, sc);
+                let ty = match &obj.ty {
+                    Type::List(e) => (**e).clone(),
+                    Type::Map(_, v) => (**v).clone(),
+                    Type::String => Type::Char,
+                    _ => Type::Any,
+                };
+                Expr {
+                    span: sp,
+                    ty,
+                    kind: ExprKind::Index {
+                        object: Box::new(obj),
+                        index: Box::new(idx),
+                    },
+                }
+            }
+            ast::Expr::Slice { object, start, end, .. } => {
+                let obj = self.check_expr(object, sc);
+                let s = start.as_ref().map(|e| Box::new(self.check_expr(e, sc)));
+                let e = end.as_ref().map(|e| Box::new(self.check_expr(e, sc)));
+                let ty = obj.ty.clone();
+                Expr {
+                    span: sp,
+                    ty,
+                    kind: ExprKind::Slice {
+                        object: Box::new(obj),
+                        start: s,
+                        end: e,
+                    },
+                }
+            }
+            ast::Expr::IsCheck { expr, ty, bind, .. } => {
+                let inner = self.check_expr(expr, sc);
+                let target_ty = self.resolve_type(ty);
+                if let Some(b) = bind {
+                    sc.define(b.clone(), target_ty);
+                }
+                Expr {
+                    span: sp,
+                    ty: Type::Bool,
+                    kind: ExprKind::IsCheck {
+                        expr: Box::new(inner),
+                        type_name: ty.name.clone(),
+                        bind: bind.clone(),
+                    },
+                }
+            }
+            ast::Expr::New { ty, args, .. } => {
+                let resolved = self.resolve_type(ty);
+                let checked_args: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
+                Expr {
+                    span: sp,
+                    ty: resolved,
+                    kind: ExprKind::New { class_name: ty.name.clone(), args: checked_args },
+                }
+            }
+            ast::Expr::Call { callee, args, .. } => self.check_call(sp, callee, args, sc),
+            ast::Expr::Propagate { expr, .. } => {
+                let inner = self.check_expr(expr, sc);
+                let val_ty = match &inner.ty {
+                    Type::ErrorUnion { value, .. } => (**value).clone(),
+                    _ => {
+                        self.add_error(&sp, format!("operator '?' requires an error union T!E, got '{}'", inner.ty));
+                        Type::Invalid
+                    }
+                };
+                Expr { span: sp, ty: val_ty, kind: ExprKind::Propagate(Box::new(inner)) }
+            }
+            ast::Expr::Or { expr, fallback, err_name, handler, .. } => {
+                let inner = self.check_expr(expr, sc);
+                let (val_ty, err_ty) = match &inner.ty {
+                    Type::ErrorUnion { value, err } => ((**value).clone(), (**err).clone()),
+                    _ => (inner.ty.clone(), Type::Any),
+                };
+                let fb_ir = fallback.as_ref().map(|f| Box::new(self.check_expr(f, sc)));
+                let handler_ir = handler.as_ref().map(|h| {
+                    let mut hsc = Scope::child(std::mem::replace(sc, Scope::new()));
+                    if let Some(en) = err_name {
+                        hsc.define(en.clone(), err_ty.clone());
+                    }
+                    let blk = self.check_block(h, &mut hsc);
+                    *sc = hsc.into_parent();
+                    blk
+                });
+                Expr {
+                    span: sp,
+                    ty: val_ty,
+                    kind: ExprKind::Or {
+                        expr: Box::new(inner),
+                        fallback: fb_ir,
+                        err_name: err_name.clone(),
+                        handler: handler_ir,
+                    },
+                }
+            }
+            _ => Expr { span: sp, ty: Type::Any, kind: ExprKind::Null },
+        }
+    }
+
+    fn check_call(&mut self, sp: Span, callee: &ast::Expr, args: &[ast::CallArg], sc: &mut Scope) -> Expr {
+        let checked_args: Vec<Expr> = args.iter().map(|a| self.check_expr(&a.value, sc)).collect();
+
+        // Top-level function call.
+        if let ast::Expr::Ident { name, .. } = callee {
+            if let Some(fn_def) = self.prog.functions.get(name) {
+                return Expr {
+                    span: sp,
+                    ty: fn_def.return_type.clone(),
+                    kind: ExprKind::Call {
+                        func_name: Some(name.clone()),
+                        is_native: false,
+                        receiver: None,
+                        method: None,
+                        safe: false,
+                        args: checked_args,
+                    },
+                };
+            }
+            if let Some(ref cn) = self.cur_class.clone() {
+                if let Some(m) = self.lookup_method(cn, name) {
+                    return Expr {
+                        span: sp,
+                        ty: m.return_type,
+                        kind: ExprKind::Call {
+                            func_name: if m.is_extern { m.native_name } else { Some(format!("{}.{}", m.owner, m.name)) },
+                            is_native: m.is_extern,
+                            receiver: None,
+                            method: Some(m.name),
+                            safe: false,
+                            args: checked_args,
+                        },
+                    };
+                }
+            }
+            self.add_error(&sp, format!("undefined function '{}'", name));
+            return Expr {
+                span: sp,
+                ty: Type::Invalid,
+                kind: ExprKind::Call {
+                    func_name: Some(name.clone()),
+                    is_native: false,
+                    receiver: None,
+                    method: None,
+                    safe: false,
+                    args: checked_args,
+                },
+            };
+        }
+
+        // Static or instance method call.
+        if let ast::Expr::Member { object, name, safe, .. } = callee {
+            if let ast::Expr::Ident { name: obj_name, .. } = object.as_ref() {
+                if sc.lookup(obj_name).is_none() {
+                    if let Some(m) = self.lookup_method(obj_name, name) {
+                        if m.is_static {
+                            return Expr {
+                                span: sp,
+                                ty: m.return_type,
+                                kind: ExprKind::Call {
+                                    func_name: if m.is_extern {
+                                        m.native_name
+                                    } else {
+                                        Some(format!("{}.{}", m.owner, m.name))
+                                    },
+                                    is_native: m.is_extern,
+                                    receiver: None,
+                                    method: Some(m.name),
+                                    safe: false,
+                                    args: checked_args,
+                                },
+                            };
+                        }
+                    }
+                }
+            }
+            let obj = self.check_expr(object, sc);
+            let obj_ty = match &obj.ty {
+                Type::Nullable(inner) if *safe => (**inner).clone(),
+                other => other.clone(),
+            };
+            let (ty, is_native, fn_name) = match obj_ty {
+                Type::Class(ref cn) => match self.lookup_method(cn, name) {
+                    Some(m) => (m.return_type, m.is_extern, m.native_name),
+                    None => {
+                        self.add_error(&sp, format!("class '{}' has no method '{}'", cn, name));
+                        (Type::Invalid, false, None)
+                    }
+                },
+                Type::Interface(ref iname) => match self.prog.interfaces.get(iname).and_then(|i| i.methods.get(name)) {
+                    Some(m) => (m.return_type.clone(), false, None),
+                    None => {
+                        self.add_error(&sp, format!("interface '{}' has no method '{}'", iname, name));
+                        (Type::Invalid, false, None)
+                    }
+                },
+                Type::List(ref elem) => match name.as_str() {
+                    "Add" | "Clear" => (Type::Void, true, Some(format!("__list_{}", name))),
+                    "Pop" => ((**elem).clone(), true, Some("__list_Pop".to_string())),
+                    "Len" => (Type::Int, true, Some("__list_Len".to_string())),
+                    "Contains" => (Type::Bool, true, Some("__list_Contains".to_string())),
+                    _ => (Type::Invalid, false, None),
+                },
+                Type::Map(ref k, ref v) => match name.as_str() {
+                    "Set" => (Type::Void, true, Some("__map_Set".to_string())),
+                    "Get" => (Type::Nullable(v.clone()), true, Some("__map_Get".to_string())),
+                    "ContainsKey" | "Remove" => (Type::Bool, true, Some(format!("__map_{}", name))),
+                    "Len" => (Type::Int, true, Some("__map_Len".to_string())),
+                    "Keys" => (Type::List(k.clone()), true, Some("__map_Keys".to_string())),
+                    _ => (Type::Invalid, false, None),
+                },
+                Type::String => match name.as_str() {
+                    "Len" => (Type::Int, true, Some("__str_Len".to_string())),
+                    "Contains" | "StartsWith" | "EndsWith" => (Type::Bool, true, Some(format!("__str_{}", name))),
+                    "Trim" | "ToUpper" | "ToLower" => (Type::String, true, Some(format!("__str_{}", name))),
+                    "Split" => (Type::List(Box::new(Type::String)), true, Some("__str_Split".to_string())),
+                    _ => (Type::Invalid, false, None),
+                },
+                _ => (Type::Any, false, None),
+            };
+            let final_ty = if *safe { Type::Nullable(Box::new(ty)) } else { ty };
+            return Expr {
+                span: sp,
+                ty: final_ty,
+                kind: ExprKind::Call {
+                    func_name: fn_name,
+                    is_native,
+                    receiver: Some(Box::new(obj)),
+                    method: Some(name.clone()),
+                    safe: *safe,
+                    args: checked_args,
+                },
+            };
+        }
+
+        Expr {
+            span: sp,
+            ty: Type::Any,
+            kind: ExprKind::Call {
+                func_name: None,
+                is_native: false,
+                receiver: None,
+                method: None,
+                safe: false,
+                args: checked_args,
+            },
+        }
+    }
+}

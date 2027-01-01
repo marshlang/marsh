@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/marsh-frontend",
+    "crates/marsh-core",
 ]
 
 [workspace.package]
