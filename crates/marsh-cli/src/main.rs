@@ -559,7 +559,7 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let formatted = format_marsh(&src);
+    let formatted = marsh_frontend::format_source(&src);
     if write_back {
         if let Err(e) = fs::write(path, formatted) {
             eprintln!("error: cannot write '{}': {}", path, e);
@@ -569,36 +569,4 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         print!("{}", formatted);
     }
     ExitCode::SUCCESS
-}
-
-fn format_marsh(src: &str) -> String {
-    let mut out = String::new();
-    let mut indent = 0usize;
-    let mut prev_blank = false;
-    for raw in src.lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            if !prev_blank && !out.is_empty() {
-                out.push('\n');
-                prev_blank = true;
-            }
-            continue;
-        }
-        prev_blank = false;
-        let starts_close = line.starts_with('}');
-        let cur_indent = if starts_close {
-            indent.saturating_sub(1)
-        } else {
-            indent
-        };
-        for _ in 0..cur_indent {
-            out.push_str("    ");
-        }
-        out.push_str(line);
-        out.push('\n');
-        let opens = line.chars().filter(|&c| c == '{').count();
-        let closes = line.chars().filter(|&c| c == '}').count();
-        indent = indent.saturating_add(opens).saturating_sub(closes);
-    }
-    out
 }

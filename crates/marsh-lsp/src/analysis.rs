@@ -1204,33 +1204,7 @@ pub fn encode_semantic_tokens(text: &str, analysis: &Analysis) -> Vec<i64> {
     data
 }
 
-pub fn format_source(src: &str) -> String {
-    let mut out = String::new();
-    let mut indent: usize = 0;
-    for raw in src.lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            out.push('\n');
-            continue;
-        }
-        if line.starts_with('}') && indent > 0 {
-            indent -= 1;
-        }
-        for _ in 0..indent {
-            out.push_str("    ");
-        }
-        out.push_str(line);
-        out.push('\n');
-        let opens = line.chars().filter(|&c| c == '{').count();
-        let closes = line.chars().filter(|&c| c == '}').count();
-        if opens > closes {
-            indent += opens - closes;
-        } else if closes > opens && !line.starts_with('}') {
-            indent = indent.saturating_sub(closes - opens);
-        }
-    }
-    out
-}
+pub use marsh_frontend::format_source;
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
