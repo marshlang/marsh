@@ -1,31 +1,63 @@
 use System.Console;
 use System.Environment;
 
-pub void Fail(string msg) {
-    Console.ErrorLine($"FAIL: {msg}");
-    Environment.Exit(1);
-}
-
-pub void AssertTrue(bool cond, string msg = "expected condition to be true") {
-    if !cond {
-        Fail(msg);
+pub class Assert {
+    pub static void Fail(string msg) {
+        Console.ErrorLine($"FAIL: {msg}");
+        Environment.Exit(1);
     }
-}
 
-pub void AssertFalse(bool cond, string msg = "expected condition to be false") {
-    if cond {
-        Fail(msg);
+    pub static void True(bool cond, string msg = "expected condition to be true") {
+        if !cond {
+            Assert.Fail(msg);
+        }
     }
-}
 
-pub void AssertEq<T>(T actual, T expected, string msg = "values are not equal") {
-    if actual != expected {
-        Fail($"{msg} (got {actual}, want {expected})");
+    pub static void False(bool cond, string msg = "expected condition to be false") {
+        if cond {
+            Assert.Fail(msg);
+        }
     }
-}
 
-pub void AssertNeq<T>(T actual, T expected, string msg = "values should not be equal") {
-    if actual == expected {
-        Fail($"{msg} (got {actual})");
+    pub static void Eq(any actual, any expected, string msg = "values are not equal") {
+        if actual != expected {
+            Assert.Fail($"{msg} (got {actual}, want {expected})");
+        }
+    }
+
+    pub static void Neq(any actual, any expected, string msg = "values should not be equal") {
+        if actual == expected {
+            Assert.Fail($"{msg} (got {actual})");
+        }
+    }
+
+    pub static void Null(any val, string msg = "expected value to be null") {
+        if val != null {
+            Assert.Fail($"{msg} (got {val})");
+        }
+    }
+
+    pub static void NotNull(any val, string msg = "expected value to not be null") {
+        if val == null {
+            Assert.Fail(msg);
+        }
+    }
+
+    pub static void Gt(int actual, int min, string msg = "expected value to be greater") {
+        if !(actual > min) {
+            Assert.Fail($"{msg} (got {actual}, expected > {min})");
+        }
+    }
+
+    pub static void Lt(int actual, int max, string msg = "expected value to be less") {
+        if !(actual < max) {
+            Assert.Fail($"{msg} (got {actual}, expected < {max})");
+        }
+    }
+
+    pub static void Contains(string text, string sub, string msg = "expected string to contain substring") {
+        if !text.Contains(sub) {
+            Assert.Fail($"{msg} ('{text}' does not contain '{sub}')");
+        }
     }
 }

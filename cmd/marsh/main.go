@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/marshlang/marsh/internal/bytecode"
 	"github.com/marshlang/marsh/internal/checker"
@@ -50,46 +52,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		fmt.Fprint(stdout, usage)
 		return 0
 	case "test":
-		if len(args) < 2 {
-			if _, err := project.Load("."); err != nil {
-				fmt.Fprintf(stderr, "%v\n", err)
-				return 1
-			}
-			matches, _ := filepath.Glob(filepath.Join("src", "*_test.mr"))
-			if len(matches) == 0 {
-				fmt.Fprintln(stdout, "no src/*_test.mr files found")
-				return 0
-			}
-			overall := 0
-			for _, mPath := range matches {
-				prog, ok := frontend(mPath, stderr)
-				if !ok {
-					overall = 1
-					continue
-				}
-				mod, err := compiler.CompileNoMain(prog)
-				if err != nil {
-					fmt.Fprintf(stderr, "%v\n", err)
-					overall = 1
-					continue
-				}
-				if code := runTests(mod, stdout, stderr); code != 0 {
-					overall = 1
-				}
-			}
-			return overall
-		}
-		path := args[1]
-		prog, ok := frontend(path, stderr)
-		if !ok {
-			return 1
-		}
-		mod, err := compiler.CompileNoMain(prog)
-		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
-			return 1
-		}
-		return runTests(mod, stdout, stderr)
+		return cmdTest(args[1:], stdout, stderr)
 	case "new":
 		if len(args) < 2 {
 			fmt.Fprintf(stderr, "error: missing project name for 'new'\n\n%s", usage)
@@ -239,41 +202,204 @@ func run(args []string, stdout, stderr *os.File) int {
 	}
 }
 
-func runTests(mod *bytecode.Module, stdout, stderr *os.File) int {
+type testOpts struct {
+	filter   string
+	verbose  bool
+	failFast bool
+	targets  []string
+}
+
+func parseTestArgs(args []string) testOpts {
+	var opts testOpts
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-v", "--verbose":
+			opts.verbose = true
+		case "--fail-fast":
+			opts.failFast = true
+		case "--filter", "-run":
+			if i+1 < len(args) {
+				i++
+				opts.filter = args[i]
+			}
+		default:
+			if strings.HasPrefix(args[i], "--filter=") {
+				opts.filter = strings.TrimPrefix(args[i], "--filter=")
+			} else {
+				opts.targets = append(opts.targets, args[i])
+			}
+		}
+	}
+	return opts
+}
+
+func discoverTestFiles(targets []string) ([]string, error) {
+	var files []string
+	walkDir := func(root string) {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), "_test.mr") {
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+	if len(targets) == 0 {
+		if _, err := project.Load("."); err != nil {
+			return nil, err
+		}
+		for _, dir := range []string{"src", "tests"} {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				walkDir(dir)
+			}
+		}
+		return files, nil
+	}
+	for _, t := range targets {
+		info, err := os.Stat(t)
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			walkDir(t)
+		} else {
+			files = append(files, t)
+		}
+	}
+	return files, nil
+}
+
+func cmdTest(args []string, stdout, stderr *os.File) int {
+	opts := parseTestArgs(args)
+	files, err := discoverTestFiles(opts.targets)
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(stdout, "no *_test.mr files found")
+		return 0
+	}
+
+	totalStart := time.Now()
+	totalPassed, totalFailed, totalSkipped := 0, 0, 0
+	stopped := false
+
+	for _, path := range files {
+		if stopped {
+			break
+		}
+		prog, ok := frontend(path, stderr)
+		if !ok {
+			totalFailed++
+			if opts.failFast {
+				break
+			}
+			continue
+		}
+		mod, err := compiler.CompileNoMain(prog)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			totalFailed++
+			if opts.failFast {
+				break
+			}
+			continue
+		}
+		p, f, sk, stop := runTests(path, mod, opts, stdout, stderr)
+		totalPassed += p
+		totalFailed += f
+		totalSkipped += sk
+		stopped = stop
+	}
+
+	elapsed := time.Since(totalStart)
+	fmt.Fprintf(stdout, "\nSummary: %d passed, %d failed, %d skipped (%.1fms)\n",
+		totalPassed, totalFailed, totalSkipped, float64(elapsed.Microseconds())/1000.0)
+	if totalFailed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func runTests(filePath string, mod *bytecode.Module, opts testOpts, stdout, stderr *os.File) (passed, failed, skipped int, stop bool) {
 	var testIndices []int
 	for i, fn := range mod.Functions {
-		if strings.HasPrefix(fn.Name, "Test") && fn.Arity == 0 && !strings.Contains(fn.Name, ".") {
+		if fn.Arity != 0 || strings.Contains(fn.Name, ".") {
+			continue
+		}
+		if fn.IsTest || strings.HasPrefix(fn.Name, "Test") {
+			display := fn.Name
+			if fn.TestName != "" {
+				display = fn.Name + " (" + fn.TestName + ")"
+			}
+			if opts.filter != "" && !strings.Contains(strings.ToLower(display), strings.ToLower(opts.filter)) {
+				continue
+			}
 			testIndices = append(testIndices, i)
 		}
 	}
 	if len(testIndices) == 0 {
-		fmt.Fprintln(stdout, "no Test* functions found")
-		return 0
+		return 0, 0, 0, false
 	}
-	failed := 0
+
+	fmt.Fprintln(stdout, filePath)
 	for _, idx := range testIndices {
-		name := mod.Functions[idx].Name
+		fn := mod.Functions[idx]
+		label := fn.Name
+		if fn.TestName != "" {
+			label = fn.TestName
+		}
+		if fn.IsSkip {
+			reason := ""
+			if fn.SkipReason != "" {
+				reason = " (" + fn.SkipReason + ")"
+			}
+			fmt.Fprintf(stdout, "  SKIP %s%s\n", label, reason)
+			skipped++
+			continue
+		}
+
+		var outBuf, errBuf bytes.Buffer
+		start := time.Now()
 		machine := vm.New(mod)
-		machine.Stdout = stdout
-		machine.Stderr = stderr
+		machine.Stdout = &outBuf
+		machine.Stderr = &errBuf
 		code, err := machine.RunFunc(idx)
-		if err != nil {
-			fmt.Fprintf(stderr, "FAIL %s: %v\n", name, err)
+		ms := float64(time.Since(start).Microseconds()) / 1000.0
+
+		if err != nil || code != 0 {
 			failed++
+			fmt.Fprintf(stdout, "  FAIL %s (%.1fms)\n", label, ms)
+			if err != nil {
+				fmt.Fprintf(stderr, "       %v\n", err)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(errBuf.String()), "\n") {
+				if line != "" {
+					fmt.Fprintf(stderr, "       %s\n", line)
+				}
+			}
+			for _, line := range strings.Split(strings.TrimSpace(outBuf.String()), "\n") {
+				if line != "" {
+					fmt.Fprintf(stdout, "       [stdout] %s\n", line)
+				}
+			}
+			if opts.failFast {
+				return passed, failed, skipped, true
+			}
 			continue
 		}
-		if code != 0 {
-			fmt.Fprintf(stderr, "FAIL %s (exit %d)\n", name, code)
-			failed++
-			continue
+
+		passed++
+		fmt.Fprintf(stdout, "  PASS %s (%.1fms)\n", label, ms)
+		if opts.verbose {
+			for _, line := range strings.Split(strings.TrimSpace(outBuf.String()), "\n") {
+				if line != "" {
+					fmt.Fprintf(stdout, "       %s\n", line)
+				}
+			}
 		}
-		fmt.Fprintf(stdout, "PASS %s\n", name)
 	}
-	fmt.Fprintf(stdout, "%d passed, %d failed\n", len(testIndices)-failed, failed)
-	if failed > 0 {
-		return 1
-	}
-	return 0
+	return passed, failed, skipped, false
 }
 
 func frontend(path string, stderr *os.File) (*ir.Program, bool) {
