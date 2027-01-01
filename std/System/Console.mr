@@ -1,16 +1,16 @@
 pub class Console {
-    @native("print")
+    @native("system.console.write")
     pub static extern void Write(any value);
 
-    @native("println")
+    @native("system.console.writeLine")
     pub static extern void WriteLine(any value);
 
-    @native("eprint")
+    @native("system.console.error")
     pub static extern void Error(any value);
 
-    @native("eprintln")
+    @native("system.console.errorLine")
     pub static extern void ErrorLine(any value);
 
-    @native("readLine")
+    @native("system.console.readLine")
     pub static extern string? ReadLine();
 }

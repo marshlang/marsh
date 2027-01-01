@@ -657,28 +657,28 @@ impl Vm {
 
     fn call_native(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
         match name {
-            "println" => {
+            "system.console.writeLine" => {
                 let s = format!("{}\n", args.first().map(|v| v.to_string()).unwrap_or_default());
                 self.stdout.extend_from_slice(s.as_bytes());
                 Ok(Value::Null)
             }
-            "print" => {
+            "system.console.write" => {
                 let s = args.first().map(|v| v.to_string()).unwrap_or_default();
                 self.stdout.extend_from_slice(s.as_bytes());
                 Ok(Value::Null)
             }
-            "eprintln" => {
+            "system.console.errorLine" => {
                 let s = format!("{}\n", args.first().map(|v| v.to_string()).unwrap_or_default());
                 self.stderr.extend_from_slice(s.as_bytes());
                 Ok(Value::Null)
             }
-            "eprint" => {
+            "system.console.error" => {
                 let s = args.first().map(|v| v.to_string()).unwrap_or_default();
                 self.stderr.extend_from_slice(s.as_bytes());
                 Ok(Value::Null)
             }
-            "toString" => Ok(Value::Str(args.first().map(|v| v.to_string()).unwrap_or_default())),
-            "len" => match args.first() {
+            "system.convert.toString" => Ok(Value::Str(args.first().map(|v| v.to_string()).unwrap_or_default())),
+            "system.convert.len" => match args.first() {
                 Some(Value::Str(s)) => Ok(Value::Int(s.len() as i64)),
                 Some(Value::List(l)) => Ok(Value::Int(l.lock().unwrap().len() as i64)),
                 Some(Value::Map(m)) => Ok(Value::Int(m.lock().unwrap().len() as i64)),
@@ -757,14 +757,14 @@ impl Vm {
                 }
                 Ok(Value::List(Arc::new(Mutex::new(Vec::new()))))
             }
-            "readFile" => {
+            "system.io.readFile" => {
                 let path = args[0].to_string();
                 match std::fs::read_to_string(&path) {
                     Ok(s) => Ok(Value::Str(s)),
                     Err(e) => Ok(io_err_value(e)),
                 }
             }
-            "writeFile" => {
+            "system.io.writeFile" => {
                 let path = args[0].to_string();
                 let content = args[1].to_string();
                 match std::fs::write(&path, content) {
@@ -772,7 +772,7 @@ impl Vm {
                     Err(e) => Ok(io_err_value(e)),
                 }
             }
-            "appendFile" => {
+            "system.io.appendFile" => {
                 use std::io::Write;
                 let path = args[0].to_string();
                 let content = args[1].to_string();
@@ -784,12 +784,12 @@ impl Vm {
                     Err(e) => Ok(io_err_value(e)),
                 }
             }
-            "fileExists" => Ok(Value::Bool(std::path::Path::new(&args[0].to_string()).exists())),
-            "removeFile" => match std::fs::remove_file(args[0].to_string()) {
+            "system.io.fileExists" => Ok(Value::Bool(std::path::Path::new(&args[0].to_string()).exists())),
+            "system.io.removeFile" => match std::fs::remove_file(args[0].to_string()) {
                 Ok(()) => Ok(Value::Null),
                 Err(e) => Ok(io_err_value(e)),
             },
-            "listDir" => match std::fs::read_dir(args[0].to_string()) {
+            "system.io.listDir" => match std::fs::read_dir(args[0].to_string()) {
                 Ok(rd) => {
                     let mut out = Vec::new();
                     for e in rd.flatten() {
@@ -799,16 +799,16 @@ impl Vm {
                 }
                 Err(e) => Ok(io_err_value(e)),
             },
-            "mkdir" => match std::fs::create_dir_all(args[0].to_string()) {
+            "system.io.mkdir" => match std::fs::create_dir_all(args[0].to_string()) {
                 Ok(()) => Ok(Value::Null),
                 Err(e) => Ok(io_err_value(e)),
             },
-            "isDir" => Ok(Value::Bool(std::path::Path::new(&args[0].to_string()).is_dir())),
-            "pathJoin" => {
+            "system.io.isDir" => Ok(Value::Bool(std::path::Path::new(&args[0].to_string()).is_dir())),
+            "system.io.pathJoin" => {
                 let p = std::path::Path::new(&args[0].to_string()).join(args[1].to_string());
                 Ok(Value::Str(p.to_string_lossy().replace('\\', "/")))
             }
-            "parseInt" => {
+            "system.convert.parseInt" => {
                 let s = args[0].to_string();
                 match s.trim().parse::<i64>() {
                     Ok(n) => Ok(Value::Int(n)),
@@ -819,7 +819,7 @@ impl Vm {
                     }))),
                 }
             }
-            "parseFloat" => {
+            "system.convert.parseFloat" => {
                 let s = args[0].to_string();
                 match s.trim().parse::<f64>() {
                     Ok(f) => Ok(Value::Float(f)),
@@ -830,15 +830,15 @@ impl Vm {
                     }))),
                 }
             }
-            "args" => {
+            "system.environment.args" => {
                 let items: Vec<Value> = std::env::args().skip(1).map(Value::Str).collect();
                 Ok(Value::List(Arc::new(Mutex::new(items))))
             }
-            "getEnv" => match std::env::var(args[0].to_string()) {
+            "system.environment.getEnv" => match std::env::var(args[0].to_string()) {
                 Ok(v) => Ok(Value::Str(v)),
                 Err(_) => Ok(Value::Null),
             },
-            "exit" => {
+            "system.environment.exit" => {
                 let code = match args.first() {
                     Some(Value::Int(i)) => *i,
                     _ => 0,
@@ -847,14 +847,14 @@ impl Vm {
                 self.exit_code = code;
                 Ok(Value::Null)
             }
-            "nowMs" => {
+            "system.environment.nowMs" | "system.dateTime.nowMs" => {
                 let ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0);
                 Ok(Value::Int(ms))
             }
-            "sleep" => {
+            "system.environment.sleep" => {
                 if let Some(Value::Int(ms)) = args.first() {
                     if *ms > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(*ms as u64));
@@ -862,7 +862,7 @@ impl Vm {
                 }
                 Ok(Value::Null)
             }
-            "randInt" => {
+            "system.environment.randInt" => {
                 let lo = match args.first() {
                     Some(Value::Int(i)) => *i,
                     _ => 0,
@@ -884,37 +884,37 @@ impl Vm {
                 let span = (hi - lo) as u64;
                 Ok(Value::Int(lo + (x % span) as i64))
             }
-            "regexIsMatch" => Ok(Value::Bool(crate::regex_mod::is_match(
+            "system.text.regularExpressions.isMatch" => Ok(Value::Bool(crate::regex_mod::is_match(
                 &args[0].to_string(),
                 &args[1].to_string(),
             ))),
-            "regexFind" => match crate::regex_mod::find(&args[0].to_string(), &args[1].to_string()) {
+            "system.text.regularExpressions.find" => match crate::regex_mod::find(&args[0].to_string(), &args[1].to_string()) {
                 Some(s) => Ok(Value::Str(s)),
                 None => Ok(Value::Null),
             },
-            "regexFindAll" => {
+            "system.text.regularExpressions.findAll" => {
                 let items = crate::regex_mod::find_all(&args[0].to_string(), &args[1].to_string())
                     .into_iter()
                     .map(Value::Str)
                     .collect();
                 Ok(Value::List(Arc::new(Mutex::new(items))))
             }
-            "regexReplace" => Ok(Value::Str(crate::regex_mod::replace(
+            "system.text.regularExpressions.replace" => Ok(Value::Str(crate::regex_mod::replace(
                 &args[0].to_string(),
                 &args[1].to_string(),
                 &args[2].to_string(),
             ))),
-            "regexSplit" => {
+            "system.text.regularExpressions.split" => {
                 let items = crate::regex_mod::split(&args[0].to_string(), &args[1].to_string())
                     .into_iter()
                     .map(Value::Str)
                     .collect();
                 Ok(Value::List(Arc::new(Mutex::new(items))))
             }
-            "sha256Hex" => Ok(Value::Str(crate::crypto::sha256_hex(args[0].to_string().as_bytes()))),
-            "base64Encode" => Ok(Value::Str(crate::crypto::base64_encode(args[0].to_string().as_bytes()))),
-            "base64Decode" => Ok(Value::Str(crate::crypto::base64_decode(&args[0].to_string()))),
-            "httpGet" => {
+            "system.security.cryptography.sha256Hex" => Ok(Value::Str(crate::crypto::sha256_hex(args[0].to_string().as_bytes()))),
+            "system.security.cryptography.base64Encode" => Ok(Value::Str(crate::crypto::base64_encode(args[0].to_string().as_bytes()))),
+            "system.security.cryptography.base64Decode" => Ok(Value::Str(crate::crypto::base64_decode(&args[0].to_string()))),
+            "system.net.http.get" => {
                 let u = args[0].to_string();
                 if !u.starts_with("http://") && !u.starts_with("https://") {
                     return Ok(Value::Error(Box::new(Value::Enum {
@@ -929,7 +929,7 @@ impl Vm {
                     ordinal: 1,
                 })))
             }
-            "httpPost" => {
+            "system.net.http.post" => {
                 let u = args[0].to_string();
                 if !u.starts_with("http://") && !u.starts_with("https://") {
                     return Ok(Value::Error(Box::new(Value::Enum {
@@ -944,7 +944,7 @@ impl Vm {
                     ordinal: 1,
                 })))
             }
-            "readLine" => {
+            "system.console.readLine" => {
                 let mut line = String::new();
                 match std::io::stdin().read_line(&mut line) {
                     Ok(0) => Ok(Value::Null),

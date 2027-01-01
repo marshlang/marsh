@@ -8,31 +8,31 @@ pub enum IoError {
 }
 
 pub class File {
-    @native("readFile")
+    @native("system.io.readFile")
     pub static extern string!IoError ReadAllText(string path);
 
-    @native("writeFile")
+    @native("system.io.writeFile")
     pub static extern void!IoError WriteAllText(string path, string content);
 
-    @native("appendFile")
+    @native("system.io.appendFile")
     pub static extern void!IoError AppendAllText(string path, string content);
 
-    @native("fileExists")
+    @native("system.io.fileExists")
     pub static extern bool Exists(string path);
 
-    @native("removeFile")
+    @native("system.io.removeFile")
     pub static extern void!IoError Delete(string path);
 
-    @native("listDir")
+    @native("system.io.listDir")
     pub static extern List<string>!IoError ListDir(string path);
 
-    @native("mkdir")
+    @native("system.io.mkdir")
     pub static extern void!IoError CreateDir(string path);
 
-    @native("isDir")
+    @native("system.io.isDir")
     pub static extern bool IsDir(string path);
 
-    @native("pathJoin")
+    @native("system.io.pathJoin")
     pub static extern string Join(string a, string b);
 
     pub static List<string>!IoError ReadAllLines(string path) {
@@ -46,7 +46,7 @@ pub class File {
 }
 
 pub class Path {
-    @native("pathJoin")
+    @native("system.io.pathJoin")
     pub static extern string Combine(string a, string b);
 
     pub static string GetFileName(string path) {

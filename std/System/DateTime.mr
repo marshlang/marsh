@@ -1,5 +1,5 @@
 pub class DateTime(pub int Year, pub int Month, pub int Day, pub int Hour, pub int Minute, pub int Second, pub int UnixMs) {
-    @native("nowMs")
+    @native("system.dateTime.nowMs")
     pub static extern int NowUnixMs();
 
     pub static DateTime UtcNow() {

@@ -1,16 +1,16 @@
 pub class Regex {
-    @native("regexIsMatch")
+    @native("system.text.regularExpressions.isMatch")
     pub static extern bool IsMatch(string pattern, string input);
 
-    @native("regexFind")
+    @native("system.text.regularExpressions.find")
     pub static extern string? Find(string pattern, string input);
 
-    @native("regexFindAll")
+    @native("system.text.regularExpressions.findAll")
     pub static extern List<string> FindAll(string pattern, string input);
 
-    @native("regexReplace")
+    @native("system.text.regularExpressions.replace")
     pub static extern string Replace(string pattern, string input, string replacement);
 
-    @native("regexSplit")
+    @native("system.text.regularExpressions.split")
     pub static extern List<string> Split(string pattern, string input);
 }

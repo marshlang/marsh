@@ -5,9 +5,9 @@ pub enum HttpError {
 }
 
 pub class HttpClient {
-    @native("httpGet")
+    @native("system.net.http.get")
     pub static extern string!HttpError Get(string url);
 
-    @native("httpPost")
+    @native("system.net.http.post")
     pub static extern string!HttpError Post(string url, string contentType, string body);
 }

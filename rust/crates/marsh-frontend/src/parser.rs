@@ -534,7 +534,7 @@ impl Parser {
 
     fn parse_class_members(&mut self, cls: &mut ClassDecl) {
         while !self.at_end() && !self.check(TokenKind::RBrace) {
-            let mspan = self.peek().span.clone();
+            let mut mspan = self.peek().span.clone();
             let mut native_name = None;
             if self.match_tok(TokenKind::At) {
                 if let Some(attr) = self.expect(TokenKind::Ident, "expected attribute name after '@'") {
@@ -550,6 +550,7 @@ impl Parser {
                         self.expect(TokenKind::RParen, "expected ')' after @native argument");
                     }
                 }
+                mspan = self.peek().span.clone();
             }
             let (mvis, _) = self.parse_visibility();
             let is_static = self.match_tok(TokenKind::Static);

@@ -1,19 +1,19 @@
 pub class Environment {
-    @native("args")
+    @native("system.environment.args")
     pub static extern List<string> Args();
 
-    @native("getEnv")
+    @native("system.environment.getEnv")
     pub static extern string? Get(string name);
 
-    @native("exit")
+    @native("system.environment.exit")
     pub static extern void Exit(int code);
 
-    @native("nowMs")
+    @native("system.environment.nowMs")
     pub static extern int NowMs();
 
-    @native("sleep")
+    @native("system.environment.sleep")
     pub static extern void Sleep(int ms);
 
-    @native("randInt")
+    @native("system.environment.randInt")
     pub static extern int RandInt(int min, int max);
 }

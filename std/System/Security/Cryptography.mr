@@ -1,10 +1,10 @@
 pub class Hash {
-    @native("sha256Hex")
+    @native("system.security.cryptography.sha256Hex")
     pub static extern string Sha256(string input);
 
-    @native("base64Encode")
+    @native("system.security.cryptography.base64Encode")
     pub static extern string Base64Encode(string input);
 
-    @native("base64Decode")
+    @native("system.security.cryptography.base64Decode")
     pub static extern string Base64Decode(string input);
 }
