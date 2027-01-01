@@ -54,7 +54,6 @@ type captureCtx struct {
 // Checker validates an AST and lowers it into Typed IR.
 type Checker struct {
 	prog         *ir.Program
-	natives      map[string]*ir.FuncSig
 	errors       []Error
 	curModule    string
 	curClass     *ir.Class
@@ -76,7 +75,7 @@ type Checker struct {
 	genericFuncs   map[string]*ast.FuncDecl
 }
 
-// New creates a new typechecker instance with built-in stdlib primitives registered.
+// New creates a new typechecker instance.
 func New() *Checker {
 	c := &Checker{
 		prog: &ir.Program{
@@ -85,7 +84,6 @@ func New() *Checker {
 			Classes:    make(map[string]*ir.Class),
 			Functions:  make(map[string]*ir.Func),
 		},
-		natives:        make(map[string]*ir.FuncSig),
 		modEnums:       make(map[string]map[string]*ir.Enum),
 		modInterfaces:  make(map[string]map[string]*ir.Interface),
 		modClasses:     make(map[string]map[string]*ir.Class),
@@ -1490,12 +1488,6 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, fn.Params, tmpl.Name)
 			r := &ir.Call{FuncName: fn.Name, Args: typedArgs}
 			r.Span, r.Type = ex.Span, fn.ReturnType
-			return r
-		}
-		if nat, ok := c.natives[ident.Name]; ok {
-			typedArgs := c.checkCallArgsWithExpected(ex.Args, sc, paramTypesOf(nat.Params), nat.Name)
-			r := &ir.Call{FuncName: nat.Name, IsNative: true, Args: typedArgs}
-			r.Span, r.Type = ex.Span, nat.ReturnType
 			return r
 		}
 		c.addError(ex.Span, "undefined function '%s'", ident.Name)
