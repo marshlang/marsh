@@ -1,3 +1,5 @@
+pub mod ffi;
+
 use std::any::Any;
 
 /// Lightweight handle to a GC-managed object on `Heap`.
