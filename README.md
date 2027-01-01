@@ -78,6 +78,7 @@ interface IPrintable {
 }
 
 class User(pub string Name) : IPrintable {
+    pub readonly string Id = "u-0";
     pub int Age { get; priv set; } = 0;
     pub string Label => $"{Name} ({Age})";
     pub static int Created = 0;
@@ -85,7 +86,7 @@ class User(pub string Name) : IPrintable {
     pub string Format() => Label;
 }
 
-record Point(int X, int Y);
+record Point(int X, int Y); // record fields are immutable (readonly) and compare by value
 ```
 
 ### Control Flow, Pattern Matching, Null Safety
@@ -110,6 +111,8 @@ var name = user?.Name ?? "anonymous";
 ```marsh
 foreach var i in 0..5 { }
 foreach var item in items[1..-1] { }
+foreach var (k, v) in scores { }
+foreach var (id, name) in pairs { }
 
 (int, string) pair = (1, "ok");
 var (code, msg) = pair;
@@ -143,7 +146,7 @@ t.Await();
 
 ```marsh
 pub class Console {
-    @native("println")
+    @native("system.console.writeLine")
     pub static extern void WriteLine(any value);
 }
 ```
@@ -170,13 +173,14 @@ void PendingCase() { }
 Build and install the compiler, LSP server, and standard library to `~/.local/bin`:
 
 ```bash
-go build -o ~/.local/bin/marsh ./cmd/marsh
-go build -o ~/.local/bin/marshd ./cmd/marshd
+cargo build --release
+cp target/release/marsh ~/.local/bin/marsh.new && mv ~/.local/bin/marsh.new ~/.local/bin/marsh
+cp target/release/marshd ~/.local/bin/marshd.new && mv ~/.local/bin/marshd.new ~/.local/bin/marshd
 rm -rf ~/.local/bin/std && cp -r std ~/.local/bin/std
 ```
 
 The Zed extension lives in `editors/zed/` and automatically launches `marshd` from `PATH`.
-It provides diagnostics, warnings (unused variables/imports), semantic token highlighting, completion (with snippets, `use System.*`, and `.`/`?.`), hover, signature help, go-to-definition (including `use` targets and cross-file symbols), references, rename, document symbols, and formatting.
+It provides diagnostics, warnings (unused variables/imports), in-memory multi-file overlays, semantic token highlighting, completion (with snippets, `use System.*`, and `.`/`?.`), hover, signature help, go-to-definition (including `use` targets and cross-file symbols), references, rename, document symbols, and formatting.
 
 Enable automatic signature help in Zed (`~/.config/zed/settings.json`):
 
