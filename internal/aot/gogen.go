@@ -101,6 +101,12 @@ func (g *GoGenerator) goType(t *ir.Type) string {
 		return "[]" + g.goTypeOrAny(t.Elem)
 	case ir.TypeMap:
 		return "map[" + g.goTypeOrAny(t.Key) + "]" + g.goTypeOrAny(t.Val)
+	case ir.TypeTuple:
+		return "[]any"
+	case ir.TypeTask:
+		return "*marshTask[" + g.goTypeOrAny(t.Elem) + "]"
+	case ir.TypeChan:
+		return "*marshChan[" + g.goTypeOrAny(t.Elem) + "]"
 	case ir.TypeErrorUnion:
 		return "marshRes[" + g.goTypeOrAny(t.Val) + "]"
 	case ir.TypeNullable:
@@ -168,6 +174,9 @@ func (g *GoGenerator) generate() (string, error) {
 			g.indent = 1
 			if err := g.emitBlock(m.Body); err != nil {
 				return "", err
+			}
+			if m.ReturnType != nil && m.ReturnType.Kind == ir.TypeErrorUnion && (m.ReturnType.Val == nil || m.ReturnType.Val.Kind == ir.TypeVoid) {
+				g.writeLine("return %s{}", g.goType(m.ReturnType))
 			}
 			g.indent = 0
 			g.out.WriteString("}\n\n")
@@ -255,11 +264,36 @@ func (g *GoGenerator) emitStmt(st ir.Stmt) error {
 
 	case *ir.VarDecl:
 		if len(s.Names) > 0 {
-			return fmt.Errorf("aot error: tuple destructuring is not yet supported in Go backend")
+			tmp := g.freshTmp("tup")
+			val, err := g.emitExpr(s.Init)
+			if err != nil {
+				return err
+			}
+			g.writeLine("%s := %s", tmp, val)
+			tTypes := s.Init.ExprType().Tuple
+			for i, n := range s.Names {
+				gt := "any"
+				if i < len(tTypes) {
+					gt = g.goTypeOrAny(tTypes[i])
+				}
+				g.writeLine("var %s %s = %s[%d].(%s)", goIdent(n), gt, tmp, i, gt)
+				g.writeLine("_ = %s", goIdent(n))
+			}
+			return nil
 		}
 		name := goIdent(s.Name)
 		if s.Init == nil {
 			g.writeLine("var %s %s", name, g.goTypeOrAny(s.Type))
+			g.writeLine("_ = %s", name)
+			return nil
+		}
+		if ml, ok := s.Init.(*ir.MapLit); ok && len(ml.Entries) == 0 {
+			g.writeLine("var %s %s = %s{}", name, g.goTypeOrAny(s.Type), g.goTypeOrAny(s.Type))
+			g.writeLine("_ = %s", name)
+			return nil
+		}
+		if ll, ok := s.Init.(*ir.ListLit); ok && len(ll.Elements) == 0 {
+			g.writeLine("var %s %s = %s{}", name, g.goTypeOrAny(s.Type), g.goTypeOrAny(s.Type))
 			g.writeLine("_ = %s", name)
 			return nil
 		}
@@ -295,6 +329,14 @@ func (g *GoGenerator) emitStmt(st ir.Stmt) error {
 		val, err := g.emitExpr(s.Expr)
 		if err != nil {
 			return err
+		}
+		if _, isOr := s.Expr.(*ir.Or); isOr {
+			g.writeLine("_ = %s", val)
+			return nil
+		}
+		if _, isProp := s.Expr.(*ir.Propagate); isProp {
+			g.writeLine("_ = %s", val)
+			return nil
 		}
 		g.writeLine("%s", val)
 		return nil
@@ -379,6 +421,12 @@ func (g *GoGenerator) emitStmt(st ir.Stmt) error {
 				return err
 			}
 			g.writeLine("for %s := int64(%s); %s < int64(%s); %s++ {", v, start, v, end, v)
+		} else if s.Iterable.ExprType() != nil && s.Iterable.ExprType().Kind == ir.TypeChan {
+			iter, err := g.emitExpr(s.Iterable)
+			if err != nil {
+				return err
+			}
+			g.writeLine("for %s := range %s.ch {", v, iter)
 		} else {
 			iter, err := g.emitExpr(s.Iterable)
 			if err != nil {
@@ -474,16 +522,34 @@ func (g *GoGenerator) emitExpr(ex ir.Expr) (string, error) {
 	case *ir.EnumVariant:
 		return fmt.Sprintf("int64(%d)", e.Ordinal), nil
 	case *ir.FieldRef:
-		if e.Object == nil {
-			return "self." + goIdent(e.Name), nil
+		objStr := "self"
+		if e.Object != nil {
+			var err error
+			objStr, err = g.emitExpr(e.Object)
+			if err != nil {
+				return "", err
+			}
+			// Tuple .ItemN access.
+			if e.Object.ExprType() != nil && e.Object.ExprType().Kind == ir.TypeTuple && strings.HasPrefix(e.Name, "Item") {
+				idx, err := strconv.Atoi(strings.TrimPrefix(e.Name, "Item"))
+				if err == nil && idx >= 1 {
+					return fmt.Sprintf("%s[%d].(%s)", objStr, idx-1, g.goTypeOrAny(e.ExprType())), nil
+				}
+			}
 		}
-		obj, err := g.emitExpr(e.Object)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s.%s", obj, goIdent(e.Name)), nil
+		return fmt.Sprintf("%s.%s", objStr, goIdent(e.Name)), nil
 	case *ir.StaticFieldRef:
 		return goIdent(e.Owner) + "__" + goIdent(e.Name), nil
+	case *ir.TupleLit:
+		var items []string
+		for _, it := range e.Elements {
+			v, err := g.emitExpr(it)
+			if err != nil {
+				return "", err
+			}
+			items = append(items, v)
+		}
+		return fmt.Sprintf("[]any{%s}", strings.Join(items, ", ")), nil
 	case *ir.ListLit:
 		var items []string
 		for _, it := range e.Elements {
@@ -517,13 +583,49 @@ func (g *GoGenerator) emitExpr(ex ir.Expr) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if e.Object.ExprType() != nil && e.Object.ExprType().Kind == ir.TypeList {
+			return fmt.Sprintf("%s[marshIdx(len(%s), %s)]", obj, obj, idx), nil
+		}
 		return fmt.Sprintf("%s[%s]", obj, idx), nil
+	case *ir.Slice:
+		obj, err := g.emitExpr(e.Object)
+		if err != nil {
+			return "", err
+		}
+		start := "int64(0)"
+		if e.Start != nil {
+			start, err = g.emitExpr(e.Start)
+			if err != nil {
+				return "", err
+			}
+		}
+		end := fmt.Sprintf("int64(len(%s))", obj)
+		if e.End != nil {
+			end, err = g.emitExpr(e.End)
+			if err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("%s[marshBound(len(%s), %s):marshBound(len(%s), %s)]", obj, obj, start, obj, end), nil
 	case *ir.Unary:
 		sub, err := g.emitExpr(e.Expr)
 		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("(%s(%s))", e.Op.String(), sub), nil
+	case *ir.IncDec:
+		tgt, err := g.emitExpr(e.Target)
+		if err != nil {
+			return "", err
+		}
+		delta := "int64(1)"
+		if e.Op == token.MINUS_MINUS {
+			delta = "int64(-1)"
+		}
+		if e.Prefix {
+			return fmt.Sprintf("func() int64 { %s += %s; return %s }()", tgt, delta, tgt), nil
+		}
+		return fmt.Sprintf("func() int64 { _old := %s; %s += %s; return _old }()", tgt, tgt, delta), nil
 	case *ir.Binary:
 		left, err := g.emitExpr(e.Left)
 		if err != nil {
@@ -560,6 +662,10 @@ func (g *GoGenerator) emitExpr(ex ir.Expr) (string, error) {
 		return g.emitCall(e)
 	case *ir.Lambda:
 		return g.emitLambda(e)
+	case *ir.Spawn:
+		return g.emitSpawn(e)
+	case *ir.Match:
+		return g.emitMatch(e)
 	case *ir.Propagate:
 		return g.emitPropagate(e)
 	case *ir.Or:
@@ -591,21 +697,43 @@ func (g *GoGenerator) emitInterpString(e *ir.InterpString) (string, error) {
 }
 
 func (g *GoGenerator) emitNew(e *ir.New) (string, error) {
-	cls := g.prog.Classes[e.ClassName]
-	if cls == nil {
-		return "", fmt.Errorf("aot error: unknown class '%s'", e.ClassName)
-	}
-	var fields []string
-	for i, arg := range e.Args {
-		val, err := g.emitExpr(arg)
-		if err != nil {
-			return "", err
+	if e.ExprType() != nil && e.ExprType().Kind == ir.TypeChan {
+		capExpr := "int64(0)"
+		if len(e.Args) > 0 {
+			var err error
+			capExpr, err = g.emitExpr(e.Args[0])
+			if err != nil {
+				return "", err
+			}
 		}
-		if i < len(cls.Fields) {
-			fields = append(fields, fmt.Sprintf("%s: %s", goIdent(cls.Fields[i].Name), val))
-		}
+		return fmt.Sprintf("marshNewChan[%s](%s)", g.goTypeOrAny(e.ExprType().Elem), capExpr), nil
 	}
-	return fmt.Sprintf("&%s{%s}", goIdent(cls.Name), strings.Join(fields, ", ")), nil
+	if cls := g.prog.Classes[e.ClassName]; cls != nil {
+		var fields []string
+		for _, f := range cls.Fields {
+			if f.IsStatic || f.Init == nil {
+				continue
+			}
+			if ml, ok := f.Init.(*ir.MapLit); ok && len(ml.Entries) == 0 {
+				fields = append(fields, fmt.Sprintf("%s: %s{}", goIdent(f.Name), g.goTypeOrAny(f.Type)))
+			} else if ll, ok := f.Init.(*ir.ListLit); ok && len(ll.Elements) == 0 {
+				fields = append(fields, fmt.Sprintf("%s: %s{}", goIdent(f.Name), g.goTypeOrAny(f.Type)))
+			} else if v, err := g.emitExpr(f.Init); err == nil {
+				fields = append(fields, fmt.Sprintf("%s: %s", goIdent(f.Name), v))
+			}
+		}
+		for i, arg := range e.Args {
+			val, err := g.emitExpr(arg)
+			if err != nil {
+				return "", err
+			}
+			if i < len(cls.Fields) {
+				fields = append(fields, fmt.Sprintf("%s: %s", goIdent(cls.Fields[i].Name), val))
+			}
+		}
+		return fmt.Sprintf("&%s{%s}", goIdent(cls.Name), strings.Join(fields, ", ")), nil
+	}
+	return "", fmt.Errorf("aot error: unknown class '%s'", e.ClassName)
 }
 
 func (g *GoGenerator) emitLambda(e *ir.Lambda) (string, error) {
@@ -652,6 +780,106 @@ func (g *GoGenerator) emitLambda(e *ir.Lambda) (string, error) {
 	return res, nil
 }
 
+func (g *GoGenerator) emitSpawn(e *ir.Spawn) (string, error) {
+	elemType := g.goTypeOrAny(e.ExprType().Elem)
+	savedOut := g.out
+	savedIndent := g.indent
+	savedRet := g.curRetType
+
+	var lb strings.Builder
+	fmt.Fprintf(&lb, "marshSpawn[%s](func() %s {\n", elemType, elemType)
+	g.out = &lb
+	g.indent = savedIndent + 1
+	if e.Expr != nil {
+		val, err := g.emitExpr(e.Expr)
+		if err != nil {
+			g.out, g.indent, g.curRetType = savedOut, savedIndent, savedRet
+			return "", err
+		}
+		g.writeLine("return %s", val)
+	} else {
+		g.curRetType = e.ExprType().Elem
+		if err := g.emitBlock(e.Body); err != nil {
+			g.out, g.indent, g.curRetType = savedOut, savedIndent, savedRet
+			return "", err
+		}
+		if e.ExprType().Elem == nil || e.ExprType().Elem.Kind == ir.TypeVoid {
+			g.writeLine("return struct{}{}")
+		}
+	}
+	g.indent = savedIndent
+	g.out.WriteString(strings.Repeat("\t", savedIndent) + "})")
+	res := g.out.String()
+	g.out, g.indent, g.curRetType = savedOut, savedIndent, savedRet
+	return res, nil
+}
+
+func (g *GoGenerator) emitMatch(e *ir.Match) (string, error) {
+	subj, err := g.emitExpr(e.Subject)
+	if err != nil {
+		return "", err
+	}
+	ret := g.goTypeOrAny(e.ExprType())
+	savedOut := g.out
+	savedIndent := g.indent
+
+	var lb strings.Builder
+	fmt.Fprintf(&lb, "func() %s {\n", ret)
+	g.out = &lb
+	g.indent = savedIndent + 1
+	tmp := g.freshTmp("match")
+	g.writeLine("%s := %s", tmp, subj)
+
+	for _, arm := range e.Arms {
+		var cond string
+		if arm.IsWildcard {
+			cond = "true"
+		} else {
+			var parts []string
+			for _, pat := range arm.Patterns {
+				pv, err := g.emitExpr(pat)
+				if err != nil {
+					g.out, g.indent = savedOut, savedIndent
+					return "", err
+				}
+				parts = append(parts, fmt.Sprintf("%s == %s", tmp, pv))
+			}
+			cond = strings.Join(parts, " || ")
+		}
+		if arm.Guard != nil {
+			gv, err := g.emitExpr(arm.Guard)
+			if err != nil {
+				g.out, g.indent = savedOut, savedIndent
+				return "", err
+			}
+			cond = fmt.Sprintf("(%s) && (%s)", cond, gv)
+		}
+		g.writeLine("if %s {", cond)
+		g.indent++
+		if arm.Expr != nil {
+			ev, err := g.emitExpr(arm.Expr)
+			if err != nil {
+				g.out, g.indent = savedOut, savedIndent
+				return "", err
+			}
+			g.writeLine("return %s", ev)
+		} else {
+			if err := g.emitBlock(arm.Block); err != nil {
+				g.out, g.indent = savedOut, savedIndent
+				return "", err
+			}
+		}
+		g.indent--
+		g.writeLine("}")
+	}
+	g.writeLine("var _zero %s; return _zero", ret)
+	g.indent = savedIndent
+	g.out.WriteString(strings.Repeat("\t", savedIndent) + "}()")
+	res := g.out.String()
+	g.out, g.indent = savedOut, savedIndent
+	return res, nil
+}
+
 func (g *GoGenerator) emitCall(e *ir.Call) (string, error) {
 	if e.IsNative {
 		return g.emitNativeCall(e)
@@ -689,6 +917,14 @@ func (g *GoGenerator) emitCall(e *ir.Call) (string, error) {
 }
 
 func (g *GoGenerator) emitNativeCall(e *ir.Call) (string, error) {
+	var recv string
+	if e.Receiver != nil {
+		var err error
+		recv, err = g.emitExpr(e.Receiver)
+		if err != nil {
+			return "", err
+		}
+	}
 	var args []string
 	for _, a := range e.Args {
 		v, err := g.emitExpr(a)
@@ -698,6 +934,7 @@ func (g *GoGenerator) emitNativeCall(e *ir.Call) (string, error) {
 		args = append(args, v)
 	}
 	switch e.FuncName {
+	// Console / IO
 	case "println":
 		return fmt.Sprintf("fmt.Println(%s)", strings.Join(args, ", ")), nil
 	case "print":
@@ -706,22 +943,133 @@ func (g *GoGenerator) emitNativeCall(e *ir.Call) (string, error) {
 		return fmt.Sprintf("fmt.Fprintln(os.Stderr, %s)", strings.Join(args, ", ")), nil
 	case "eprint":
 		return fmt.Sprintf("fmt.Fprint(os.Stderr, %s)", strings.Join(args, ", ")), nil
+	case "readLine":
+		return "marshReadLine()", nil
 	case "toString":
 		return fmt.Sprintf("fmt.Sprint(%s)", strings.Join(args, ", ")), nil
 	case "len":
 		return fmt.Sprintf("int64(len(%s))", strings.Join(args, ", ")), nil
+
+	// File / FS
+	case "readFile":
+		return fmt.Sprintf("marshReadFile(%s)", args[0]), nil
+	case "writeFile":
+		return fmt.Sprintf("marshWriteFile(%s, %s)", args[0], args[1]), nil
+	case "appendFile":
+		return fmt.Sprintf("marshAppendFile(%s, %s)", args[0], args[1]), nil
+	case "fileExists":
+		return fmt.Sprintf("marshFileExists(%s)", args[0]), nil
+	case "removeFile":
+		return fmt.Sprintf("marshRemoveFile(%s)", args[0]), nil
+	case "listDir":
+		return fmt.Sprintf("marshListDir(%s)", args[0]), nil
+	case "mkdir":
+		return fmt.Sprintf("marshMkdir(%s)", args[0]), nil
+	case "isDir":
+		return fmt.Sprintf("marshIsDir(%s)", args[0]), nil
+	case "pathJoin":
+		return fmt.Sprintf("filepath.ToSlash(filepath.Join(%s, %s))", args[0], args[1]), nil
+
+	// Convert
+	case "parseInt":
+		return fmt.Sprintf("marshParseInt(%s)", args[0]), nil
+	case "parseFloat":
+		return fmt.Sprintf("marshParseFloat(%s)", args[0]), nil
+
+	// Environment
+	case "args":
+		return "os.Args[1:]", nil
+	case "getEnv":
+		return fmt.Sprintf("marshGetEnv(%s)", args[0]), nil
 	case "exit":
 		return fmt.Sprintf("os.Exit(int(%s))", args[0]), nil
+	case "nowMs":
+		return "time.Now().UnixMilli()", nil
+	case "sleep":
+		return fmt.Sprintf("time.Sleep(time.Duration(%s) * time.Millisecond)", args[0]), nil
+	case "randInt":
+		return fmt.Sprintf("marshRandInt(%s, %s)", args[0], args[1]), nil
+
+	// Regex
+	case "regexIsMatch":
+		return fmt.Sprintf("marshRegexIsMatch(%s, %s)", args[0], args[1]), nil
+	case "regexFind":
+		return fmt.Sprintf("marshRegexFind(%s, %s)", args[0], args[1]), nil
+	case "regexFindAll":
+		return fmt.Sprintf("marshRegexFindAll(%s, %s)", args[0], args[1]), nil
+	case "regexReplace":
+		return fmt.Sprintf("marshRegexReplace(%s, %s, %s)", args[0], args[1], args[2]), nil
+	case "regexSplit":
+		return fmt.Sprintf("marshRegexSplit(%s, %s)", args[0], args[1]), nil
+
+	// HTTP
+	case "httpGet":
+		return fmt.Sprintf("marshHttpGet(%s)", args[0]), nil
+	case "httpPost":
+		return fmt.Sprintf("marshHttpPost(%s, %s, %s)", args[0], args[1], args[2]), nil
+
+	// Crypto
 	case "sha256Hex":
 		return fmt.Sprintf("marshSha256(%s)", args[0]), nil
 	case "base64Encode":
 		return fmt.Sprintf("base64.StdEncoding.EncodeToString([]byte(%s))", args[0]), nil
 	case "base64Decode":
 		return fmt.Sprintf("marshBase64Decode(%s)", args[0]), nil
-	case "nowMs":
-		return "time.Now().UnixMilli()", nil
-	case "sleep":
-		return fmt.Sprintf("time.Sleep(time.Duration(%s) * time.Millisecond)", args[0]), nil
+
+	// Concurrency
+	case "__task_Await":
+		return fmt.Sprintf("%s.Await()", recv), nil
+	case "__chan_Send":
+		return fmt.Sprintf("%s.Send(%s)", recv, args[0]), nil
+	case "__chan_Recv":
+		return fmt.Sprintf("%s.Recv()", recv), nil
+	case "__chan_Close":
+		return fmt.Sprintf("%s.Close()", recv), nil
+
+	// List<T>
+	case "__list_Add":
+		return fmt.Sprintf("%s = append(%s, %s)", recv, recv, args[0]), nil
+	case "__list_Pop":
+		return fmt.Sprintf("marshListPop(&%s)", recv), nil
+	case "__list_Len":
+		return fmt.Sprintf("int64(len(%s))", recv), nil
+	case "__list_Contains":
+		return fmt.Sprintf("marshListContains(%s, %s)", recv, args[0]), nil
+	case "__list_Clear":
+		return fmt.Sprintf("%s = %s[:0]", recv, recv), nil
+
+	// Map<K, V>
+	case "__map_Set":
+		return fmt.Sprintf("%s[%s] = %s", recv, args[0], args[1]), nil
+	case "__map_Get":
+		return fmt.Sprintf("marshMapGet(%s, %s)", recv, args[0]), nil
+	case "__map_ContainsKey":
+		return fmt.Sprintf("marshMapContainsKey(%s, %s)", recv, args[0]), nil
+	case "__map_Remove":
+		return fmt.Sprintf("marshMapRemove(%s, %s)", recv, args[0]), nil
+	case "__map_Len":
+		return fmt.Sprintf("int64(len(%s))", recv), nil
+	case "__map_Keys":
+		return fmt.Sprintf("marshMapKeys(%s)", recv), nil
+
+	// string
+	case "__str_Len":
+		return fmt.Sprintf("int64(len(%s))", recv), nil
+	case "__str_Contains":
+		return fmt.Sprintf("strings.Contains(%s, %s)", recv, args[0]), nil
+	case "__str_StartsWith":
+		return fmt.Sprintf("strings.HasPrefix(%s, %s)", recv, args[0]), nil
+	case "__str_EndsWith":
+		return fmt.Sprintf("strings.HasSuffix(%s, %s)", recv, args[0]), nil
+	case "__str_Trim":
+		return fmt.Sprintf("strings.TrimSpace(%s)", recv), nil
+	case "__str_ToUpper":
+		return fmt.Sprintf("strings.ToUpper(%s)", recv), nil
+	case "__str_ToLower":
+		return fmt.Sprintf("strings.ToLower(%s)", recv), nil
+	case "__str_Split":
+		return fmt.Sprintf("strings.Split(%s, %s)", recv, args[0]), nil
+
 	default:
 		return "", fmt.Errorf("aot error: native function '%s' is not yet supported in Go backend", e.FuncName)
 	}
@@ -779,25 +1127,339 @@ func (g *GoGenerator) emitOr(e *ir.Or) (string, error) {
 const goRuntimeHeader = `package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
-var _ = sha256.New
-var _ = base64.StdEncoding
-var _ = hex.EncodeToString
-var _ = fmt.Sprintf
-var _ = os.Exit
-var _ = time.Now
+var (
+	_ = bufio.NewReader
+	_ = sha256.New
+	_ = base64.StdEncoding
+	_ = hex.EncodeToString
+	_ = errors.Is
+	_ = io.ReadAll
+	_ = rand.Int64N
+	_ = http.Get
+	_ = url.ParseRequestURI
+	_ = filepath.Join
+	_ = regexp.Compile
+	_ = strconv.ParseInt
+	_ = strings.TrimSpace
+	_ = time.Now
+	_ = fmt.Sprintf
+	_ = os.Exit
+)
 
 type marshRes[T any] struct {
 	isErr bool
 	err   int64
 	val   T
+}
+
+type marshTask[T any] struct {
+	ch chan T
+}
+
+func marshSpawn[T any](fn func() T) *marshTask[T] {
+	t := &marshTask[T]{ch: make(chan T, 1)}
+	go func() { t.ch <- fn() }()
+	return t
+}
+
+func (t *marshTask[T]) Await() T { return <-t.ch }
+
+type marshChan[T any] struct {
+	ch chan T
+}
+
+func marshNewChan[T any](cap int64) *marshChan[T] {
+	if cap < 0 {
+		cap = 0
+	}
+	return &marshChan[T]{ch: make(chan T, int(cap))}
+}
+
+func (c *marshChan[T]) Send(v T) { c.ch <- v }
+func (c *marshChan[T]) Recv() any {
+	v, ok := <-c.ch
+	if !ok {
+		return nil
+	}
+	return v
+}
+func (c *marshChan[T]) Close() { close(c.ch) }
+
+func marshIdx(n int, i int64) int {
+	if i < 0 {
+		i += int64(n)
+	}
+	return int(i)
+}
+
+func marshBound(n int, i int64) int {
+	if i < 0 {
+		i += int64(n)
+	}
+	if i < 0 {
+		return 0
+	}
+	if i > int64(n) {
+		return n
+	}
+	return int(i)
+}
+
+func marshListPop[T any](s *[]T) T {
+	n := len(*s)
+	v := (*s)[n-1]
+	*s = (*s)[:n-1]
+	return v
+}
+
+func marshListContains[T comparable](s []T, target T) bool {
+	for _, v := range s {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}
+
+func marshMapGet[K comparable, V any](m map[K]V, k K) any {
+	v, ok := m[k]
+	if !ok {
+		return nil
+	}
+	return v
+}
+
+func marshMapContainsKey[K comparable, V any](m map[K]V, k K) bool {
+	_, ok := m[k]
+	return ok
+}
+
+func marshMapRemove[K comparable, V any](m map[K]V, k K) bool {
+	_, ok := m[k]
+	if ok {
+		delete(m, k)
+	}
+	return ok
+}
+
+func marshMapKeys[K comparable, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func marshReadLine() any {
+	r := bufio.NewReader(os.Stdin)
+	line, err := r.ReadString('\n')
+	if err != nil && len(line) == 0 {
+		return nil
+	}
+	return strings.TrimRight(line, "\r\n")
+}
+
+func marshMapIoErr(err error) int64 {
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return 1
+	}
+	return 2
+}
+
+func marshReadFile(p string) marshRes[string] {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return marshRes[string]{isErr: true, err: marshMapIoErr(err)}
+	}
+	return marshRes[string]{val: string(b)}
+}
+
+func marshWriteFile(p, content string) marshRes[struct{}] {
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		return marshRes[struct{}]{isErr: true, err: marshMapIoErr(err)}
+	}
+	return marshRes[struct{}]{}
+}
+
+func marshAppendFile(p, content string) marshRes[struct{}] {
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return marshRes[struct{}]{isErr: true, err: marshMapIoErr(err)}
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		return marshRes[struct{}]{isErr: true, err: marshMapIoErr(err)}
+	}
+	return marshRes[struct{}]{}
+}
+
+func marshFileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func marshRemoveFile(p string) marshRes[struct{}] {
+	if err := os.Remove(p); err != nil {
+		return marshRes[struct{}]{isErr: true, err: marshMapIoErr(err)}
+	}
+	return marshRes[struct{}]{}
+}
+
+func marshListDir(p string) marshRes[[]string] {
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return marshRes[[]string]{isErr: true, err: marshMapIoErr(err)}
+	}
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.Name()
+	}
+	return marshRes[[]string]{val: out}
+}
+
+func marshMkdir(p string) marshRes[struct{}] {
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		return marshRes[struct{}]{isErr: true, err: marshMapIoErr(err)}
+	}
+	return marshRes[struct{}]{}
+}
+
+func marshIsDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func marshParseInt(s string) marshRes[int64] {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return marshRes[int64]{isErr: true, err: 1}
+		}
+		return marshRes[int64]{isErr: true, err: 0}
+	}
+	return marshRes[int64]{val: n}
+}
+
+func marshParseFloat(s string) marshRes[float64] {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return marshRes[float64]{isErr: true, err: 1}
+		}
+		return marshRes[float64]{isErr: true, err: 0}
+	}
+	return marshRes[float64]{val: f}
+}
+
+func marshGetEnv(name string) any {
+	v, ok := os.LookupEnv(name)
+	if !ok {
+		return nil
+	}
+	return v
+}
+
+func marshRandInt(lo, hi int64) int64 {
+	if hi <= lo {
+		return lo
+	}
+	return lo + rand.Int64N(hi-lo)
+}
+
+func marshRegexIsMatch(pat, s string) bool {
+	re, err := regexp.Compile(pat)
+	return err == nil && re.MatchString(s)
+}
+
+func marshRegexFind(pat, s string) any {
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil
+	}
+	loc := re.FindStringIndex(s)
+	if loc == nil {
+		return nil
+	}
+	return s[loc[0]:loc[1]]
+}
+
+func marshRegexFindAll(pat, s string) []string {
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil
+	}
+	return re.FindAllString(s, -1)
+}
+
+func marshRegexReplace(pat, s, repl string) string {
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return s
+	}
+	return re.ReplaceAllString(s, repl)
+}
+
+func marshRegexSplit(pat, s string) []string {
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return []string{s}
+	}
+	return re.Split(s, -1)
+}
+
+func marshHttpGet(u string) marshRes[string] {
+	if _, err := url.ParseRequestURI(u); err != nil {
+		return marshRes[string]{isErr: true, err: 0}
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(u)
+	if err != nil {
+		return marshRes[string]{isErr: true, err: 1}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return marshRes[string]{isErr: true, err: 1}
+	}
+	return marshRes[string]{val: string(body)}
+}
+
+func marshHttpPost(u, ct, body string) marshRes[string] {
+	if _, err := url.ParseRequestURI(u); err != nil {
+		return marshRes[string]{isErr: true, err: 0}
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(u, ct, strings.NewReader(body))
+	if err != nil {
+		return marshRes[string]{isErr: true, err: 1}
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return marshRes[string]{isErr: true, err: 1}
+	}
+	return marshRes[string]{val: string(respBody)}
 }
 
 func marshSha256(s string) string {
