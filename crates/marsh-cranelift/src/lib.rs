@@ -176,6 +176,87 @@ int64_t marsh_rt_list_len(int64_t list_ptr) {
     return l ? l->len : 0;
 }
 
+typedef struct {
+    int64_t key;
+    int64_t val;
+    int used;
+} MarshMapEntry;
+
+typedef struct {
+    int64_t len;
+    int64_t cap;
+    MarshMapEntry* entries;
+} MarshMap;
+
+int64_t marsh_rt_map_new(void) {
+    MarshMap* m = (MarshMap*)malloc(sizeof(MarshMap));
+    m->len = 0;
+    m->cap = 16;
+    m->entries = (MarshMapEntry*)calloc((size_t)m->cap, sizeof(MarshMapEntry));
+    return (int64_t)(intptr_t)m;
+}
+
+void marsh_rt_map_set(int64_t map_ptr, int64_t key, int64_t val) {
+    MarshMap* m = (MarshMap*)(intptr_t)map_ptr;
+    if (!m) return;
+    for (int64_t i = 0; i < m->len; i++) {
+        if (m->entries[i].used && m->entries[i].key == key) {
+            m->entries[i].val = val;
+            return;
+        }
+    }
+    if (m->len >= m->cap) {
+        m->cap *= 2;
+        m->entries = (MarshMapEntry*)realloc(m->entries, (size_t)m->cap * sizeof(MarshMapEntry));
+    }
+    m->entries[m->len].key = key;
+    m->entries[m->len].val = val;
+    m->entries[m->len].used = 1;
+    m->len++;
+}
+
+int64_t marsh_rt_map_get(int64_t map_ptr, int64_t key) {
+    MarshMap* m = (MarshMap*)(intptr_t)map_ptr;
+    if (!m) return 0;
+    for (int64_t i = 0; i < m->len; i++) {
+        if (m->entries[i].used && m->entries[i].key == key) {
+            return m->entries[i].val;
+        }
+    }
+    return 0;
+}
+
+int64_t marsh_rt_map_contains(int64_t map_ptr, int64_t key) {
+    MarshMap* m = (MarshMap*)(intptr_t)map_ptr;
+    if (!m) return 0;
+    for (int64_t i = 0; i < m->len; i++) {
+        if (m->entries[i].used && m->entries[i].key == key) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t marsh_rt_map_len(int64_t map_ptr) {
+    MarshMap* m = (MarshMap*)(intptr_t)map_ptr;
+    if (!m) return 0;
+    int64_t n = 0;
+    for (int64_t i = 0; i < m->len; i++) {
+        if (m->entries[i].used) n++;
+    }
+    return n;
+}
+
+int64_t marsh_rt_map_keys(int64_t map_ptr) {
+    MarshMap* m = (MarshMap*)(intptr_t)map_ptr;
+    int64_t out = marsh_rt_list_new(m ? m->len : 4);
+    if (!m) return out;
+    for (int64_t i = 0; i < m->len; i++) {
+        if (m->entries[i].used) marsh_rt_list_push(out, m->entries[i].key);
+    }
+    return out;
+}
+
 int64_t marsh_rt_str_concat(int64_t a_ptr, int64_t b_ptr) {
     const char* a = a_ptr ? (const char*)(intptr_t)a_ptr : "";
     const char* b = b_ptr ? (const char*)(intptr_t)b_ptr : "";
@@ -186,6 +267,12 @@ int64_t marsh_rt_str_concat(int64_t a_ptr, int64_t b_ptr) {
     memcpy(out + la, b, lb);
     out[la + lb] = '\0';
     return (int64_t)(intptr_t)out;
+}
+
+int64_t marsh_rt_str_eq(int64_t a_ptr, int64_t b_ptr) {
+    const char* a = a_ptr ? (const char*)(intptr_t)a_ptr : "";
+    const char* b = b_ptr ? (const char*)(intptr_t)b_ptr : "";
+    return strcmp(a, b) == 0 ? 1 : 0;
 }
 
 int64_t marsh_rt_int_to_str(int64_t v) {
@@ -230,6 +317,7 @@ struct RtFuncs {
     set_field: FuncId,
     get_type_id: FuncId,
     str_concat: FuncId,
+    str_eq: FuncId,
     int_to_str: FuncId,
     bool_to_str: FuncId,
     float_to_str: FuncId,
@@ -250,12 +338,19 @@ struct RtFuncs {
     list_get: FuncId,
     list_set: FuncId,
     list_len: FuncId,
+    map_new: FuncId,
+    map_set: FuncId,
+    map_get: FuncId,
+    map_contains: FuncId,
+    map_len: FuncId,
+    map_keys: FuncId,
 }
 
 #[derive(Clone)]
 struct ClassLayout {
     type_id: i64,
     field_index: HashMap<String, usize>,
+    field_defaults: Vec<(usize, Expr)>,
     field_count: usize,
 }
 
@@ -291,6 +386,7 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         set_field: declare_rt(&mut module, "marsh_rt_set_field", &[types::I64, types::I64, types::I64], None)?,
         get_type_id: declare_rt(&mut module, "marsh_rt_get_type_id", &[types::I64], Some(types::I64))?,
         str_concat: declare_rt(&mut module, "marsh_rt_str_concat", &[types::I64, types::I64], Some(types::I64))?,
+        str_eq: declare_rt(&mut module, "marsh_rt_str_eq", &[types::I64, types::I64], Some(types::I64))?,
         int_to_str: declare_rt(&mut module, "marsh_rt_int_to_str", &[types::I64], Some(types::I64))?,
         bool_to_str: declare_rt(&mut module, "marsh_rt_bool_to_str", &[types::I64], Some(types::I64))?,
         float_to_str: declare_rt(&mut module, "marsh_rt_float_to_str", &[types::F64], Some(types::I64))?,
@@ -311,18 +407,28 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         list_get: declare_rt(&mut module, "marsh_rt_list_get", &[types::I64, types::I64], Some(types::I64))?,
         list_set: declare_rt(&mut module, "marsh_rt_list_set", &[types::I64, types::I64, types::I64], None)?,
         list_len: declare_rt(&mut module, "marsh_rt_list_len", &[types::I64], Some(types::I64))?,
+        map_new: declare_rt(&mut module, "marsh_rt_map_new", &[], Some(types::I64))?,
+        map_set: declare_rt(&mut module, "marsh_rt_map_set", &[types::I64, types::I64, types::I64], None)?,
+        map_get: declare_rt(&mut module, "marsh_rt_map_get", &[types::I64, types::I64], Some(types::I64))?,
+        map_contains: declare_rt(&mut module, "marsh_rt_map_contains", &[types::I64, types::I64], Some(types::I64))?,
+        map_len: declare_rt(&mut module, "marsh_rt_map_len", &[types::I64], Some(types::I64))?,
+        map_keys: declare_rt(&mut module, "marsh_rt_map_keys", &[types::I64], Some(types::I64))?,
     };
 
-    // Build class layouts (including inherited fields).
+    // Build class layouts (including inherited fields and default initializers).
     let mut layouts = HashMap::new();
     for (tid, cls_name) in prog.class_order.iter().enumerate() {
         let mut field_names = Vec::new();
+        let mut raw_defaults: Vec<(String, Expr)> = Vec::new();
         let mut cur = Some(cls_name.as_str());
         while let Some(cn) = cur {
             if let Some(c) = prog.classes.get(cn) {
                 for f in &c.fields {
                     if !f.is_static && !field_names.contains(&f.name) {
                         field_names.push(f.name.clone());
+                        if let Some(ref init_e) = f.init {
+                            raw_defaults.push((f.name.clone(), init_e.clone()));
+                        }
                     }
                 }
                 cur = c.base.as_deref();
@@ -334,12 +440,17 @@ pub fn compile_to_object(prog: &Program) -> Result<Vec<u8>, String> {
         for (i, fname) in field_names.iter().enumerate() {
             field_index.insert(fname.clone(), i);
         }
+        let field_defaults = raw_defaults
+            .into_iter()
+            .filter_map(|(n, e)| field_index.get(&n).copied().map(|idx| (idx, e)))
+            .collect();
         layouts.insert(
             cls_name.clone(),
             ClassLayout {
                 type_id: tid as i64,
                 field_count: field_names.len(),
                 field_index,
+                field_defaults,
             },
         );
     }
@@ -1001,6 +1112,18 @@ impl<'a> AotCompiler<'a> {
                 let gv = self.module.declare_data_in_func(id, b.func);
                 Ok(b.ins().symbol_value(types::I64, gv))
             }
+            ExprKind::Map(entries) => {
+                let nf = self.module.declare_func_in_func(self.rt.map_new, b.func);
+                let call = b.ins().call(nf, &[]);
+                let ptr = b.inst_results(call)[0];
+                for (k, v) in entries {
+                    let kv = self.compile_expr(b, vars, k, ret_ty)?;
+                    let vv = self.compile_expr(b, vars, v, ret_ty)?;
+                    let sf = self.module.declare_func_in_func(self.rt.map_set, b.func);
+                    b.ins().call(sf, &[ptr, kv, vv]);
+                }
+                Ok(ptr)
+            }
             ExprKind::List(elems) => {
                 let cap = b.ins().iconst(types::I64, elems.len() as i64);
                 let nf = self.module.declare_func_in_func(self.rt.list_new, b.func);
@@ -1139,6 +1262,12 @@ impl<'a> AotCompiler<'a> {
                 let af = self.module.declare_func_in_func(self.rt.alloc_obj, b.func);
                 let call = b.ins().call(af, &[tid, sc]);
                 let ptr = b.inst_results(call)[0];
+                for (def_idx, def_expr) in &layout.field_defaults {
+                    let dv = self.compile_expr(b, vars, def_expr, ret_ty)?;
+                    let idx_v = b.ins().iconst(types::I64, *def_idx as i64);
+                    let sf = self.module.declare_func_in_func(self.rt.set_field, b.func);
+                    b.ins().call(sf, &[ptr, idx_v, dv]);
+                }
                 for (i, a) in args.iter().enumerate() {
                     let val = self.compile_expr(b, vars, a, ret_ty)?;
                     let idx_v = b.ins().iconst(types::I64, i as i64);
@@ -1189,25 +1318,73 @@ impl<'a> AotCompiler<'a> {
                     _ => Ok(v),
                 }
             }
-            ExprKind::IncDec { op, target, prefix } => {
-                let ExprKind::VarRef(name) = &target.kind else {
-                    return Err("AOT Phase 2 supports ++/-- on variables only".to_string());
-                };
-                let (var, _) = *vars
-                    .get(name)
-                    .ok_or_else(|| format!("unknown variable '{}'", name))?;
-                let old = b.use_var(var);
-                let new_val = if *op == TokenKind::PlusPlus {
-                    b.ins().iadd_imm_s(old, 1)
-                } else {
-                    b.ins().iadd_imm_s(old, -1)
-                };
-                b.def_var(var, new_val);
-                Ok(if *prefix { new_val } else { old })
-            }
+            ExprKind::IncDec { op, target, prefix } => match &target.kind {
+                ExprKind::VarRef(name) => {
+                    let (var, _) = *vars
+                        .get(name)
+                        .ok_or_else(|| format!("unknown variable '{}'", name))?;
+                    let old = b.use_var(var);
+                    let new_val = if *op == TokenKind::PlusPlus {
+                        b.ins().iadd_imm_s(old, 1)
+                    } else {
+                        b.ins().iadd_imm_s(old, -1)
+                    };
+                    b.def_var(var, new_val);
+                    Ok(if *prefix { new_val } else { old })
+                }
+                ExprKind::FieldRef { object, name, .. } => {
+                    let (obj_ptr, owner_cls) = if let Some(ref obj) = object {
+                        let p = self.compile_expr(b, vars, obj, ret_ty)?;
+                        let cn = match &obj.ty {
+                            Type::Class(c) => c.clone(),
+                            _ => self.cur_class.clone().unwrap_or_default(),
+                        };
+                        (p, cn)
+                    } else {
+                        let (this_var, _) = *vars
+                            .get("this")
+                            .ok_or_else(|| "field ++/-- without 'this'".to_string())?;
+                        (b.use_var(this_var), self.cur_class.clone().unwrap_or_default())
+                    };
+                    let idx = self
+                        .layouts
+                        .get(&owner_cls)
+                        .and_then(|l| l.field_index.get(name))
+                        .copied()
+                        .ok_or_else(|| format!("unknown field '{}.{}'", owner_cls, name))?;
+                    let idx_v = b.ins().iconst(types::I64, idx as i64);
+                    let gf = self.module.declare_func_in_func(self.rt.get_field, b.func);
+                    let call = b.ins().call(gf, &[obj_ptr, idx_v]);
+                    let old = b.inst_results(call)[0];
+                    let new_val = if *op == TokenKind::PlusPlus {
+                        b.ins().iadd_imm_s(old, 1)
+                    } else {
+                        b.ins().iadd_imm_s(old, -1)
+                    };
+                    let sf = self.module.declare_func_in_func(self.rt.set_field, b.func);
+                    b.ins().call(sf, &[obj_ptr, idx_v, new_val]);
+                    Ok(if *prefix { new_val } else { old })
+                }
+                _ => Err("AOT Phase 2 supports ++/-- on variables and fields only".to_string()),
+            },
             ExprKind::Binary { left, op, right } => {
                 let l = self.compile_expr(b, vars, left, ret_ty)?;
                 let r = self.compile_expr(b, vars, right, ret_ty)?;
+                if matches!(left.ty, Type::String) && matches!(op, TokenKind::Eq | TokenKind::Neq) {
+                    let f = self.module.declare_func_in_func(self.rt.str_eq, b.func);
+                    let call = b.ins().call(f, &[l, r]);
+                    let eq = b.inst_results(call)[0];
+                    if *op == TokenKind::Neq {
+                        let cmp = b.ins().icmp_imm_s(IntCC::Equal, eq, 0);
+                        return Ok(b.ins().uextend(types::I64, cmp));
+                    }
+                    return Ok(eq);
+                }
+                if matches!(left.ty, Type::String) && *op == TokenKind::Plus {
+                    let f = self.module.declare_func_in_func(self.rt.str_concat, b.func);
+                    let call = b.ins().call(f, &[l, r]);
+                    return Ok(b.inst_results(call)[0]);
+                }
                 let ct = cl_type(&left.ty);
                 Ok(emit_binary(b, *op, l, r, ct))
             }
@@ -1291,6 +1468,76 @@ impl<'a> AotCompiler<'a> {
             } => {
                 let fname = func_name.as_deref().unwrap_or("");
                 if *is_native {
+                    if fname == "__map_Set" {
+                        let (ptr, k, v) = if let Some(ref recv) = receiver {
+                            (
+                                self.compile_expr(b, vars, recv, ret_ty)?,
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                                self.compile_expr(b, vars, &args[1], ret_ty)?,
+                            )
+                        } else {
+                            (
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                                self.compile_expr(b, vars, &args[1], ret_ty)?,
+                                self.compile_expr(b, vars, &args[2], ret_ty)?,
+                            )
+                        };
+                        let sf = self.module.declare_func_in_func(self.rt.map_set, b.func);
+                        b.ins().call(sf, &[ptr, k, v]);
+                        return Ok(b.ins().iconst(types::I64, 0));
+                    }
+                    if fname == "__map_Get" {
+                        let (ptr, k) = if let Some(ref recv) = receiver {
+                            (
+                                self.compile_expr(b, vars, recv, ret_ty)?,
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                            )
+                        } else {
+                            (
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                                self.compile_expr(b, vars, &args[1], ret_ty)?,
+                            )
+                        };
+                        let gf = self.module.declare_func_in_func(self.rt.map_get, b.func);
+                        let call = b.ins().call(gf, &[ptr, k]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
+                    if fname == "__map_ContainsKey" {
+                        let (ptr, k) = if let Some(ref recv) = receiver {
+                            (
+                                self.compile_expr(b, vars, recv, ret_ty)?,
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                            )
+                        } else {
+                            (
+                                self.compile_expr(b, vars, &args[0], ret_ty)?,
+                                self.compile_expr(b, vars, &args[1], ret_ty)?,
+                            )
+                        };
+                        let cf = self.module.declare_func_in_func(self.rt.map_contains, b.func);
+                        let call = b.ins().call(cf, &[ptr, k]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
+                    if fname == "__map_Len" {
+                        let ptr = if let Some(ref recv) = receiver {
+                            self.compile_expr(b, vars, recv, ret_ty)?
+                        } else {
+                            self.compile_expr(b, vars, &args[0], ret_ty)?
+                        };
+                        let lf = self.module.declare_func_in_func(self.rt.map_len, b.func);
+                        let call = b.ins().call(lf, &[ptr]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
+                    if fname == "__map_Keys" {
+                        let ptr = if let Some(ref recv) = receiver {
+                            self.compile_expr(b, vars, recv, ret_ty)?
+                        } else {
+                            self.compile_expr(b, vars, &args[0], ret_ty)?
+                        };
+                        let kf = self.module.declare_func_in_func(self.rt.map_keys, b.func);
+                        let call = b.ins().call(kf, &[ptr]);
+                        return Ok(b.inst_results(call)[0]);
+                    }
                     if fname == "__list_Add" {
                         let (ptr, val) = if let Some(ref recv) = receiver {
                             (
