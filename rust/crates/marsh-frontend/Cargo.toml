@@ -1,0 +1,6 @@
+[package]
+name = "marsh-frontend"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
