@@ -25,8 +25,8 @@ const usage = `Marsh - lightweight object-oriented programming language
 Usage:
   marsh new <name>               Create a new Marsh project with marsh.toml
   marsh run [file.mr|.mrb]       Execute a project or Marsh file/bytecode
-  marsh build [file.mr] [--native|--emit-c] [-o out]
-                                 Compile to .mrb bytecode, native binary, or C99
+  marsh build [file.mr] [--native|--emit-go|--emit-c] [-o out]
+                                 Compile to .mrb bytecode, native binary (Go AOT), Go, or C99
   marsh test [file|dir]          Run @test functions in src/ and tests/
   marsh check [file.mr]          Parse and typecheck a project or file
   marsh fmt [-w] <file.mr>       Format a Marsh source file
@@ -96,11 +96,14 @@ func run(args []string, stdout, stderr *os.File) int {
 	case "build":
 		var path, outPath string
 		native := false
+		emitGo := false
 		emitC := false
 		for i := 1; i < len(args); i++ {
 			switch args[i] {
 			case "--native":
 				native = true
+			case "--emit-go":
+				emitGo = true
 			case "--emit-c":
 				emitC = true
 			case "-o":
@@ -129,6 +132,8 @@ func run(args []string, stdout, stderr *os.File) int {
 			base := strings.TrimSuffix(path, filepath.Ext(path))
 			if native {
 				outPath = base
+			} else if emitGo {
+				outPath = base + ".go"
 			} else if emitC {
 				outPath = base + ".c"
 			} else {
@@ -145,6 +150,19 @@ func run(args []string, stdout, stderr *os.File) int {
 				return 1
 			}
 		}
+		if emitGo {
+			goSrc, err := aot.GenerateGo(prog)
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+			if err := os.WriteFile(outPath, []byte(goSrc), 0o644); err != nil {
+				fmt.Fprintf(stderr, "error: cannot write '%s': %v\n", outPath, err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "emitted: %s\n", outPath)
+			return 0
+		}
 		if emitC {
 			cSrc, err := aot.GenerateC(prog)
 			if err != nil {
@@ -159,7 +177,7 @@ func run(args []string, stdout, stderr *os.File) int {
 			return 0
 		}
 		if native {
-			if err := aot.BuildNative(prog, outPath); err != nil {
+			if err := aot.BuildNativeGo(prog, outPath); err != nil {
 				fmt.Fprintf(stderr, "%v\n", err)
 				return 1
 			}
