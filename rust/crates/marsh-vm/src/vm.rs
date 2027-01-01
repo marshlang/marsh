@@ -491,6 +491,49 @@ impl Vm {
                     let res = self.call_native(&name, args)?;
                     self.stack.push(res);
                 }
+                OpCode::MakeClosure => {
+                    let target = inst.a;
+                    let cap_count = inst.b;
+                    let mut captures = vec![Value::Null; cap_count];
+                    for i in (0..cap_count).rev() {
+                        captures[i] = self.pop()?;
+                    }
+                    self.stack.push(Value::Closure {
+                        fn_idx: target,
+                        captures,
+                    });
+                }
+                OpCode::CallIndirect => {
+                    let argc = inst.a;
+                    let mut args = vec![Value::Null; argc];
+                    for i in (0..argc).rev() {
+                        args[i] = self.pop()?;
+                    }
+                    let callee = self.pop()?;
+                    match callee {
+                        Value::Closure { fn_idx: target, captures } => {
+                            let local_count = self.mod_.functions[target].local_count;
+                            let mut locals = vec![Value::Null; local_count];
+                            for (i, a) in args.into_iter().enumerate() {
+                                if i < locals.len() {
+                                    locals[i] = a;
+                                }
+                            }
+                            let cap_start = self.mod_.functions[target].arity;
+                            for (i, c) in captures.into_iter().enumerate() {
+                                if cap_start + i < locals.len() {
+                                    locals[cap_start + i] = c;
+                                }
+                            }
+                            self.frames.push(Frame {
+                                fn_idx: target,
+                                pc: 0,
+                                locals,
+                            });
+                        }
+                        _ => return Err("runtime error: attempted to call non-function value".to_string()),
+                    }
+                }
                 OpCode::Return => {
                     let ret = self.pop().unwrap_or(Value::Null);
                     self.frames.pop();
@@ -719,6 +762,28 @@ impl Vm {
                     }
                 }
                 Ok(Value::Null)
+            }
+            "randInt" => {
+                let lo = match args.first() {
+                    Some(Value::Int(i)) => *i,
+                    _ => 0,
+                };
+                let hi = match args.get(1) {
+                    Some(Value::Int(i)) => *i,
+                    _ => lo,
+                };
+                if hi <= lo {
+                    return Ok(Value::Int(lo));
+                }
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1);
+                let mut x = nanos ^ (nanos << 13);
+                x ^= x >> 7;
+                x ^= x << 17;
+                let span = (hi - lo) as u64;
+                Ok(Value::Int(lo + (x % span) as i64))
             }
             "readLine" => {
                 let mut line = String::new();

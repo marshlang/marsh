@@ -47,6 +47,8 @@ pub enum OpCode {
     Call,
     CallMethod,
     CallNative,
+    MakeClosure,
+    CallIndirect,
     Return,
     Propagate,
 }
@@ -88,6 +90,10 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<HashMap<String, Value>>>),
     Tuple(Vec<Value>),
+    Closure {
+        fn_idx: usize,
+        captures: Vec<Value>,
+    },
 }
 
 impl Value {
@@ -154,6 +160,7 @@ impl fmt::Display for Value {
                 let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
                 write!(f, "({})", parts.join(", "))
             }
+            Value::Closure { fn_idx, .. } => write!(f, "<closure #{}>", fn_idx),
         }
     }
 }

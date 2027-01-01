@@ -111,7 +111,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
             }
             if let Some(ref body) = m.body {
                 let fn_idx = mod_.classes[cls_name].methods[&m.name];
-                let mut c = FnCompiler::new(&mod_.func_index, !m.is_static);
+                let mut c = FnCompiler::new(&mod_.func_index, mod_.functions.len(), !m.is_static);
                 if !m.is_static {
                     c.add_local("this");
                 }
@@ -138,6 +138,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                 fi.emit(OpCode::Return, 0, 0);
                 fi.local_count = c.next_local;
                 mod_.functions[fn_idx] = fi;
+                mod_.functions.extend(c.extra_funcs);
             }
         }
     }
@@ -146,7 +147,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
     for fn_name in &prog.func_order {
         let fn_def = &prog.functions[fn_name];
         let fn_idx = mod_.func_index[fn_name];
-        let mut c = FnCompiler::new(&mod_.func_index, false);
+        let mut c = FnCompiler::new(&mod_.func_index, mod_.functions.len(), false);
         for p in &fn_def.params {
             c.add_local(&p.name);
         }
@@ -170,6 +171,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
         fi.emit(OpCode::Return, 0, 0);
         fi.local_count = c.next_local;
         mod_.functions[fn_idx] = fi;
+        mod_.functions.extend(c.extra_funcs);
     }
 
     Ok(mod_)
@@ -177,6 +179,8 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
 
 struct FnCompiler<'a> {
     func_index: &'a HashMap<String, usize>,
+    base_func_count: usize,
+    extra_funcs: Vec<FuncInfo>,
     locals: HashMap<String, usize>,
     next_local: usize,
     in_method: bool,
@@ -185,9 +189,11 @@ struct FnCompiler<'a> {
 }
 
 impl<'a> FnCompiler<'a> {
-    fn new(func_index: &'a HashMap<String, usize>, in_method: bool) -> Self {
+    fn new(func_index: &'a HashMap<String, usize>, base_func_count: usize, in_method: bool) -> Self {
         Self {
             func_index,
+            base_func_count,
+            extra_funcs: Vec::new(),
             locals: HashMap::new(),
             next_local: 0,
             in_method,
@@ -738,7 +744,17 @@ impl<'a> FnCompiler<'a> {
                 let cn = fi.add_const(Value::Str(class_name.clone()));
                 fi.emit(OpCode::NewObj, cn, args.len());
             }
-            ExprKind::Call { func_name, is_native, receiver, method, args, .. } => {
+            ExprKind::Call { func_name, is_native, indirect, callee, receiver, method, args, .. } => {
+                if *indirect {
+                    if let Some(ref c_expr) = callee {
+                        self.compile_expr(fi, c_expr)?;
+                    }
+                    for a in args {
+                        self.compile_expr(fi, a)?;
+                    }
+                    fi.emit(OpCode::CallIndirect, args.len(), 0);
+                    return Ok(());
+                }
                 if *is_native {
                     let mut argc = 0;
                     if let Some(ref recv) = receiver {
@@ -774,6 +790,50 @@ impl<'a> FnCompiler<'a> {
                         fi.emit(OpCode::Null, 0, 0);
                     }
                 }
+            }
+            ExprKind::Lambda { params, captures, expr, body } => {
+                let mut lc = FnCompiler::new(self.func_index, self.base_func_count + self.extra_funcs.len() + 1, false);
+                for p in params {
+                    lc.add_local(&p.name);
+                }
+                for cap in captures {
+                    lc.add_local(cap);
+                }
+                let mut lfi = FuncInfo {
+                    name: format!("<lambda_{}>", self.extra_funcs.len()),
+                    arity: params.len(),
+                    local_count: 0,
+                    is_test: false,
+                    test_name: None,
+                    is_skip: false,
+                    skip_reason: None,
+                    code: Vec::new(),
+                    constants: Vec::new(),
+                };
+                if let Some(ref e) = expr {
+                    lc.compile_expr(&mut lfi, e)?;
+                    lfi.emit(OpCode::Return, 0, 0);
+                } else if let Some(ref b) = body {
+                    lc.compile_block(&mut lfi, b)?;
+                    lc.emit_defers(&mut lfi)?;
+                    lfi.emit(OpCode::Null, 0, 0);
+                    lfi.emit(OpCode::Return, 0, 0);
+                } else {
+                    lfi.emit(OpCode::Null, 0, 0);
+                    lfi.emit(OpCode::Return, 0, 0);
+                }
+                lfi.local_count = lc.next_local;
+                let fn_idx = self.base_func_count + self.extra_funcs.len();
+                self.extra_funcs.push(lfi);
+                self.extra_funcs.extend(lc.extra_funcs);
+                for cap in captures {
+                    if let Some(&slot) = self.locals.get(cap) {
+                        fi.emit(OpCode::LoadLocal, slot, 0);
+                    } else {
+                        fi.emit(OpCode::Null, 0, 0);
+                    }
+                }
+                fi.emit(OpCode::MakeClosure, fn_idx, captures.len());
             }
             ExprKind::Propagate(inner) => {
                 self.compile_expr(fi, inner)?;
