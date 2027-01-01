@@ -109,7 +109,9 @@ impl Vm {
                         args[i] = self.pop()?;
                     }
                     let mut fields = HashMap::new();
+                    let mut is_record = false;
                     if let Some(ci) = self.mod_.classes.get(&cls_name) {
+                        is_record = ci.is_record;
                         for (fname, def) in &ci.field_defaults {
                             let val = match def {
                                 FieldDefault::Null => Value::Null,
@@ -128,9 +130,9 @@ impl Vm {
                             }
                         }
                     }
-                    // Initialize empty list/map defaults commonly used in classes.
                     let obj = Arc::new(Mutex::new(ObjectVal {
                         class_name: cls_name,
+                        is_record,
                         fields,
                     }));
                     self.stack.push(Value::Object(obj));

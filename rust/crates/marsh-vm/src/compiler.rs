@@ -74,6 +74,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
             cls.name.clone(),
             ClassInfo {
                 name: cls.name.clone(),
+                is_record: cls.is_record,
                 field_names,
                 field_defaults,
                 methods,

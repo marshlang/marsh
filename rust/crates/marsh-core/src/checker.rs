@@ -333,13 +333,15 @@ impl Checker {
         for pr in &d.properties {
             let ty = self.resolve_type(&pr.ty);
             if pr.computed.is_none() {
+                let mut sc = Scope::new();
+                let init = pr.init.as_ref().map(|e| self.check_expr(e, &mut sc));
                 fields.push(FieldDef {
                     name: pr.name.clone(),
                     owner: d.name.clone(),
                     ty,
                     visibility: pr.visibility,
                     is_static: false,
-                    init: None,
+                    init,
                 });
             }
         }
@@ -691,6 +693,17 @@ impl Checker {
                     return Expr { span: sp, ty: t.clone(), kind: ExprKind::VarRef(name.clone()) };
                 }
                 if let Some(ref cn) = self.cur_class.clone() {
+                    if let Some(pr) = self
+                        .class_asts
+                        .iter()
+                        .find(|c| c.name == *cn)
+                        .and_then(|c| c.properties.iter().find(|p| p.name == *name && p.computed.is_some()))
+                        .cloned()
+                    {
+                        if let Some(ref comp_expr) = pr.computed {
+                            return self.check_expr(comp_expr, sc);
+                        }
+                    }
                     if let Some(f) = self.lookup_field(cn, name) {
                         if f.is_static {
                             return Expr {
@@ -985,8 +998,10 @@ impl Checker {
                     let rt = checked.ty.clone();
                     (Some(Box::new(checked)), None, rt)
                 } else if let Some(ref b) = body {
+                    let saved_ret = std::mem::replace(&mut self.cur_ret_type, Type::Any);
                     let checked = self.check_block(b, &mut lsc);
-                    (None, Some(checked), Type::Void)
+                    self.cur_ret_type = saved_ret;
+                    (None, Some(checked), Type::Any)
                 } else {
                     (None, None, Type::Void)
                 };
@@ -1387,6 +1402,114 @@ impl Checker {
                 Type::Nullable(inner) if *safe => (**inner).clone(),
                 other => other.clone(),
             };
+            // Try extension method (e.g. `notes.Where(n => n.Done)`).
+            let ext_opt = crate::generics::find_extension_func(&self.func_asts, name)
+                .cloned()
+                .or_else(|| {
+                    self.generic_funcs.get(name).and_then(|f| {
+                        if f.params.first().map(|p| p.is_this).unwrap_or(false) {
+                            Some(f.clone())
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some(ext) = ext_opt {
+                let mut ext_args = Vec::with_capacity(args.len() + 1);
+                ext_args.push(ast::CallArg {
+                    name: None,
+                    value: (**object).clone(),
+                });
+                ext_args.extend(args.iter().cloned());
+                let (mangled, ret_ty) = if !ext.type_params.is_empty() {
+                    let t_args = if !call_type_args.is_empty() {
+                        call_type_args.iter().map(|t| self.resolve_type(t)).collect()
+                    } else {
+                        self.infer_type_args(&ext.type_params, &ext.params, &ext_args, sc)
+                    };
+                    self.instantiate_func(&ext, &t_args)
+                } else {
+                    let rt = self.resolve_type(&ext.return_type);
+                    (ext.name.clone(), rt)
+                };
+                let mut final_args = vec![obj];
+                let saved_env = if !ext.type_params.is_empty() {
+                    let t_args = if !call_type_args.is_empty() {
+                        call_type_args.iter().map(|t| self.resolve_type(t)).collect()
+                    } else {
+                        self.infer_type_args(&ext.type_params, &ext.params, &ext_args, sc)
+                    };
+                    Some(std::mem::replace(&mut self.type_param_env, make_type_env(&ext.type_params, &t_args)))
+                } else {
+                    None
+                };
+                for (i, a) in args.iter().enumerate() {
+                    if let ast::Expr::Lambda { params: lps, expr: lex, body: lb, span: lsp } = &a.value {
+                        let expected_fn = ext.params.get(i + 1).map(|p| self.resolve_type(&p.ty));
+                        let mut lsc = Scope::child(std::mem::replace(sc, Scope::new()));
+                        let mut ir_params = Vec::new();
+                        for (pi, p) in lps.iter().enumerate() {
+                            let pty = if p.ty.name.is_empty() {
+                                if let Some(Type::Func { params: fps, .. }) = &expected_fn {
+                                    fps.get(pi).cloned().unwrap_or(Type::Any)
+                                } else {
+                                    Type::Any
+                                }
+                            } else {
+                                self.resolve_type(&p.ty)
+                            };
+                            lsc.define(p.name.clone(), pty.clone());
+                            ir_params.push(Param { name: p.name.clone(), ty: pty, is_this: false });
+                        }
+                        let (ir_ex, ir_b, rty) = if let Some(ref e) = lex {
+                            let c = self.check_expr(e, &mut lsc);
+                            let rt = c.ty.clone();
+                            (Some(Box::new(c)), None, rt)
+                        } else if let Some(ref b) = lb {
+                            let saved_ret = std::mem::replace(&mut self.cur_ret_type, Type::Any);
+                            let c = self.check_block(b, &mut lsc);
+                            self.cur_ret_type = saved_ret;
+                            (None, Some(c), Type::Any)
+                        } else {
+                            (None, None, Type::Void)
+                        };
+                        *sc = lsc.into_parent();
+                        final_args.push(Expr {
+                            span: lsp.clone(),
+                            ty: Type::Func {
+                                params: ir_params.iter().map(|p| p.ty.clone()).collect(),
+                                ret: Box::new(rty),
+                            },
+                            kind: ExprKind::Lambda {
+                                params: ir_params,
+                                captures: Vec::new(),
+                                expr: ir_ex,
+                                body: ir_b,
+                            },
+                        });
+                    } else {
+                        final_args.push(self.check_expr(&a.value, sc));
+                    }
+                }
+                if let Some(se) = saved_env {
+                    self.type_param_env = se;
+                }
+                let final_ty = if *safe { Type::Nullable(Box::new(ret_ty)) } else { ret_ty };
+                return Expr {
+                    span: sp,
+                    ty: final_ty,
+                    kind: ExprKind::Call {
+                        func_name: Some(mangled),
+                        is_native: false,
+                        indirect: false,
+                        callee: None,
+                        receiver: None,
+                        method: None,
+                        safe: *safe,
+                        args: final_args,
+                    },
+                };
+            }
             let (ty, is_native, fn_name) = match obj_ty {
                 Type::Class(ref cn) => match self.lookup_method(cn, name) {
                     Some(m) => (m.return_type, m.is_extern, m.native_name),

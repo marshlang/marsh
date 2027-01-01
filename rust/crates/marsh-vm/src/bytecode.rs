@@ -70,6 +70,7 @@ impl Instruction {
 #[derive(Debug, Clone)]
 pub struct ObjectVal {
     pub class_name: String,
+    pub is_record: bool,
     pub fields: HashMap<String, Value>,
 }
 
@@ -224,7 +225,22 @@ impl Value {
             (Value::Error(a), Value::Error(b)) => a.equals(b),
             (Value::Error(a), b) => a.equals(b),
             (a, Value::Error(b)) => a.equals(b),
-            (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
+            (Value::Object(a), Value::Object(b)) => {
+                if Arc::ptr_eq(a, b) {
+                    return true;
+                }
+                let ab = a.lock().unwrap();
+                let bb = b.lock().unwrap();
+                if ab.is_record && bb.is_record && ab.class_name == bb.class_name {
+                    if ab.fields.len() != bb.fields.len() {
+                        return false;
+                    }
+                    return ab.fields.iter().all(|(k, v)| {
+                        bb.fields.get(k).map(|bv| v.equals(bv)).unwrap_or(false)
+                    });
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -303,6 +319,7 @@ pub enum FieldDefault {
 #[derive(Debug, Clone)]
 pub struct ClassInfo {
     pub name: String,
+    pub is_record: bool,
     pub field_names: Vec<String>,
     pub field_defaults: Vec<(String, FieldDefault)>,
     pub methods: HashMap<String, usize>,
