@@ -5,6 +5,7 @@ members = [
     "crates/marsh-core",
     "crates/marsh-vm",
     "crates/marsh-cli",
+    "crates/marsh-lsp",
 ]
 
 [workspace.package]

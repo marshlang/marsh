@@ -1,0 +1,12 @@
+[package]
+name = "marsh-lsp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "marshd"
+path = "src/main.rs"
+
+[dependencies]
+marsh-frontend = { path = "../marsh-frontend" }
+marsh-core = { path = "../marsh-core" }
