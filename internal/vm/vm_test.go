@@ -1519,3 +1519,28 @@ int main() {
 		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
 	}
 }
+
+func TestRunGenericMethods(t *testing.T) {
+	src := `
+class Util {
+    pub static T Identity<T>(T x) => x;
+
+    pub string Pair<T, U>(T a, U b) => $"{a}:{b}";
+}
+
+int main() {
+    var u = new Util();
+    Console.WriteLine($"id={Util.Identity(42)},{Util.Identity<string>("hi")}");
+    Console.WriteLine($"pair={u.Pair(1, "one")},{u.Pair<bool, int>(true, 7)}");
+    return 0;
+}
+`
+	code, stdout, _ := runSource(t, src)
+	if code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	want := "id=42,hi\npair=1:one,true:7\n"
+	if stdout != want {
+		t.Errorf("got stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+}
