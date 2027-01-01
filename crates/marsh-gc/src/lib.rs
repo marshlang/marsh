@@ -1,4 +1,5 @@
 pub mod ffi;
+pub mod sync;
 
 use std::any::Any;
 
