@@ -3,10 +3,10 @@ use System.Math;
 use System.Collections;
 
 void TestMathHelpers() {
-    AssertEq(Abs(-7), 7);
-    AssertEq(Clamp(15, 0, 10), 10);
-    AssertEq(Pow(2, 5), 32);
-    AssertEq(Factorial(5), 120);
+    AssertEq(Math.Abs(-7), 7);
+    AssertEq(Math.Clamp(15, 0, 10), 10);
+    AssertEq(Math.Pow(2, 5), 32);
+    AssertEq(Math.Factorial(5), 120);
 }
 
 void TestCollections() {

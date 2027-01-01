@@ -107,9 +107,9 @@ use System.IO;
 use System.Text;
 
 int main() {
-    Console.WriteLine($"math={Abs(-7)},{Clamp(15, 0, 10)},{Pow(2, 5)},{Sum([1, 2, 3, 4])},{Factorial(5)}");
-    Console.WriteLine($"path={BaseName("a/b/c.mr")},{DirName("a/b/c.mr")},{Extension("a/b/c.mr")}");
-    Console.WriteLine($"str={IsBlank("  ")},{Repeat("ha", 3)},{Join(["x", "y", "z"], "-")}");
+    Console.WriteLine($"math={Math.Abs(-7)},{Math.Clamp(15, 0, 10)},{Math.Pow(2, 5)},{Math.Sum([1, 2, 3, 4])},{Math.Factorial(5)}");
+    Console.WriteLine($"path={Path.GetFileName("a/b/c.mr")},{Path.GetDirectoryName("a/b/c.mr")},{Path.GetExtension("a/b/c.mr")}");
+    Console.WriteLine($"str={Text.IsBlank("  ")},{Text.Repeat("ha", 3)},{Text.Join(["x", "y", "z"], "-")}");
     return 0;
 }
 `)
@@ -143,6 +143,49 @@ int main() {
 		"path=c.mr,a/b,.mr",
 		"str=true,hahaha,x-y-z",
 	}, "\n") + "\n"
+	if code != 0 || out.String() != want {
+		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
+	}
+}
+
+func TestSystemFolderImportAndDateTime(t *testing.T) {
+	dir := t.TempDir()
+	entry := writeTempFile(t, dir, "main.mr", `
+use System;
+
+int main() {
+    var dt = DateTime.FromUnixMs(0);
+    var dt2 = DateTime.FromUnixMs(1704067200000);
+    Console.WriteLine($"epoch={dt.ToIsoString()} y2024={dt2.ToDateString()} abs={Math.Abs(-3)}");
+    return 0;
+}
+`)
+	repoStd, err := filepath.Abs(filepath.Join("..", "..", "std"))
+	if err != nil {
+		t.Fatalf("abs std: %v", err)
+	}
+	t.Setenv("MARSH_STD", repoStd)
+
+	file, err := Load(entry)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	prog, checkErrs := checker.New().CheckFile(file)
+	if len(checkErrs) != 0 {
+		t.Fatalf("type errors: %v", checkErrs)
+	}
+	mod, err := compiler.Compile(prog)
+	if err != nil {
+		t.Fatalf("compile error: %v", err)
+	}
+	var out bytes.Buffer
+	m := vm.New(mod)
+	m.Stdout = &out
+	code, err := m.Run()
+	if err != nil {
+		t.Fatalf("runtime error: %v", err)
+	}
+	want := "epoch=1970-01-01T00:00:00Z y2024=2024-01-01 abs=3\n"
 	if code != 0 || out.String() != want {
 		t.Fatalf("got code=%d stdout=%q, want code=0 stdout=%q", code, out.String(), want)
 	}
