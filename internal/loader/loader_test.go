@@ -25,6 +25,7 @@ func writeTempFile(t *testing.T, dir, rel, content string) string {
 }
 
 func TestLoadMultiFileAndRun(t *testing.T) {
+	t.Setenv("MARSH_STD", "../../std")
 	dir := t.TempDir()
 	writeTempFile(t, dir, "math/vec.mr", `
 pub class Vec2(pub int X, pub int Y) {
@@ -39,7 +40,7 @@ use math.vec;
 
 int main() {
     var v = new Vec2(3, 4);
-    println($"sum={v.Sum()}");
+    Console.WriteLine($"sum={v.Sum()}");
     return 0;
 }
 `)
@@ -106,9 +107,9 @@ use std.path;
 use std.string;
 
 int main() {
-    println($"math={Abs(-7)},{Clamp(15, 0, 10)},{Pow(2, 5)},{Sum([1, 2, 3, 4])},{Factorial(5)}");
-    println($"path={BaseName("a/b/c.mr")},{DirName("a/b/c.mr")},{Extension("a/b/c.mr")}");
-    println($"str={IsBlank("  ")},{Repeat("ha", 3)},{Join(["x", "y", "z"], "-")}");
+    Console.WriteLine($"math={Abs(-7)},{Clamp(15, 0, 10)},{Pow(2, 5)},{Sum([1, 2, 3, 4])},{Factorial(5)}");
+    Console.WriteLine($"path={BaseName("a/b/c.mr")},{DirName("a/b/c.mr")},{Extension("a/b/c.mr")}");
+    Console.WriteLine($"str={IsBlank("  ")},{Repeat("ha", 3)},{Join(["x", "y", "z"], "-")}");
     return 0;
 }
 `)
@@ -196,8 +197,8 @@ int main() {
     var sum = Reduce(evens, 0, (acc, x) => acc + x);
     var rev = Reverse(evens);
 
-    println($"evens={evens.Len()} labels={labels[0]},{labels[1]} sum={sum} rev={rev[0]},{rev[1]}");
-    println($"any={Any(nums, x => x == 3)} all={All(evens, x => x > 0)}");
+    Console.WriteLine($"evens={evens.Len()} labels={labels[0]},{labels[1]} sum={sum} rev={rev[0]},{rev[1]}");
+    Console.WriteLine($"any={Any(nums, x => x == 3)} all={All(evens, x => x > 0)}");
     return 0;
 }
 `)
@@ -233,6 +234,7 @@ int main() {
 }
 
 func TestModuleNamespacesAndAliases(t *testing.T) {
+	t.Setenv("MARSH_STD", "../../std")
 	dir := t.TempDir()
 	writeTempFile(t, dir, "ui/point.mr", `
 pub enum Kind { Screen }
@@ -260,7 +262,7 @@ use math.point as math;
 int main() {
     ui.Point a = new ui.Point(2, 3);
     math.Point b = new math.Point(2, 3);
-    println($"ui={ui.Sum(a)}:{ui.Kind.Screen} math={math.Sum(b)}:{math.Kind.World}");
+    Console.WriteLine($"ui={ui.Sum(a)}:{ui.Kind.Screen} math={math.Sum(b)}:{math.Kind.World}");
     return 0;
 }
 `)
@@ -306,7 +308,7 @@ int main() {
         .Reverse();
     var sum = chained.Reduce(0, (acc, x) => acc + x);
     var d = 5;
-    println($"chained={chained} sum={sum} dbl={d.Double().Double()}");
+    Console.WriteLine($"chained={chained} sum={sum} dbl={d.Double().Double()}");
     return 0;
 }
 `)

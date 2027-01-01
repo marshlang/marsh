@@ -79,34 +79,34 @@ string SizeLabel(int count) => match count {
 };
 
 int main() {
-    defer println("== done ==");
+    defer Console.WriteLine("== done ==");
 
     var book = new Notebook();
     book.Add("   ") or err {
-        println($"Validation ok: {err}");
+        Console.WriteLine($"Validation ok: {err}");
     };
 
     var n1 = book.Add(rawTitle: "  Write Marsh app  ", tag: "code") or err {
-        eprintln($"add failed: {err}");
+        Console.ErrorLine($"add failed: {err}");
         return 1;
     };
     var n2 = book.Add("Test JSON round-trip", tag: "json") or err {
-        eprintln($"add failed: {err}");
+        Console.ErrorLine($"add failed: {err}");
         return 1;
     };
     var n3 = book.Add("Ship v0.1", tag: "release") or err {
-        eprintln($"add failed: {err}");
+        Console.ErrorLine($"add failed: {err}");
         return 1;
     };
 
     book.MarkDone(n1.Meta.Id) or err {
-        eprintln($"done failed: {err}");
+        Console.ErrorLine($"done failed: {err}");
         return 1;
     };
 
     // Tuple destructuring + match with multi-pattern & guard.
     var (total, done) = book.Stats();
-    println($"Notebook ({SizeLabel(total)}): {done}/{total} done, latest=#{book.All()[-1].Meta.Id}");
+    Console.WriteLine($"Notebook ({SizeLabel(total)}): {done}/{total} done, latest=#{book.All()[-1].Meta.Id}");
 
     // Extension methods + chaining + lambda closure counter.
     var shown = 0;
@@ -116,35 +116,35 @@ int main() {
             shown++;
             return n.Title;
         });
-    println($"Pending ({shown}): {titles}");
+    Console.WriteLine($"Pending ({shown}): {titles}");
 
     // Interface + `is` pattern binding.
     Displayable item = n2;
     if item is Note bound {
-        println($"Pattern bound: {bound.Display()}");
+        Console.WriteLine($"Pattern bound: {bound.Display()}");
     }
 
     // Record equality.
-    println($"Same meta: {new NoteMeta(2, "json") == n2.Meta}");
+    Console.WriteLine($"Same meta: {new NoteMeta(2, "json") == n2.Meta}");
 
     // Raw multiline JSON string + ParseJson + ?. + ??.
     var seedJson = """
     {"project": "Marsh", "notes": 3}
     """;
     var seed = ParseJson(seedJson) or err {
-        eprintln($"seed json error: {err}");
+        Console.ErrorLine($"seed json error: {err}");
         return 1;
     };
-    println($"Seed project: {seed.Get("project")?.AsString() ?? "?"}");
+    Console.WriteLine($"Seed project: {seed.Get("project")?.AsString() ?? "?"}");
 
     // Round-trip our notebook through std.json.
     var serialized = book.ToJson();
     var parsed = ParseJson(serialized) or err {
-        eprintln($"round-trip json error: {err}");
+        Console.ErrorLine($"round-trip json error: {err}");
         return 1;
     };
     var thirdTitle = parsed.At(2)?.Get("title")?.AsString() ?? "?";
-    println($"JSON round-trip[2]: {thirdTitle} (total items={parsed.AsArray()?.Len() ?? 0})");
+    Console.WriteLine($"JSON round-trip[2]: {thirdTitle} (total items={parsed.AsArray()?.Len() ?? 0})");
 
     // Concurrency: spawn + Chan<string> + foreach.
     var ch = new Chan<string>(3);
@@ -158,10 +158,10 @@ int main() {
     foreach var msg in ch {
         workers = workers == "" ? msg : $"{workers},{msg}";
     }
-    println($"Workers: {workers}");
+    Console.WriteLine($"Workers: {workers}");
 
     // Check unused var guard on n3 via slicing.
     var firstTwo = book.All()[..2];
-    println($"First two count: {firstTwo.Len()}, third id: {n3.Meta.Id}");
+    Console.WriteLine($"First two count: {firstTwo.Len()}, third id: {n3.Meta.Id}");
     return 0;
 }

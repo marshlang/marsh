@@ -1,15 +1,41 @@
 package checker
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/marshlang/marsh/internal/lexer"
 	"github.com/marshlang/marsh/internal/parser"
 )
 
+func stdPrelude(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, name := range []string{"io.mr", "fs.mr", "env.mr", "conv.mr"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "std", name))
+		if err != nil {
+			t.Fatalf("read std/%s: %v", name, err)
+		}
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func checkSource(t *testing.T, src string) []Error {
 	t.Helper()
-	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	var lines []string
+	for _, line := range strings.Split(src, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "use std.") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	full := stdPrelude(t) + strings.Join(lines, "\n")
+	tokens, lexErrs := lexer.New("test.mr", full).Tokenize()
 	if len(lexErrs) != 0 {
 		t.Fatalf("unexpected lex errors: %v", lexErrs)
 	}
@@ -51,7 +77,7 @@ class Inventory(pub int Available) : IReservable {
 class CheckoutService(priv IReservable inventory) {
     pub int!CheckoutError Run(int requested) {
         var remaining = inventory.Reserve(requested)?;
-        println($"Order reserved. Left: {remaining}");
+        Console.WriteLine($"Order reserved. Left: {remaining}");
         return remaining;
     }
 }
@@ -60,9 +86,9 @@ int main() {
     var service = new CheckoutService(new Inventory(8));
     var left = service.Run(3) or err {
         if err == CheckoutError.EmptyCart {
-            eprintln("Add at least one item.");
+            Console.ErrorLine("Add at least one item.");
         } else {
-            eprintln("Not enough stock.");
+            Console.ErrorLine("Not enough stock.");
         }
         return 1;
     };
@@ -123,7 +149,7 @@ int!Err Make() {
 
 int main() {
     var x = Make() or err {
-        println(err);
+        Console.WriteLine(err);
     };
     return x;
 }
@@ -144,7 +170,7 @@ void!Err Do() {
 
 int main() {
     Do() or err {
-        println(err);
+        Console.WriteLine(err);
     };
     return 0;
 }
@@ -165,7 +191,7 @@ int main() {
         Err.A => "a",
         Err.B => "b",
     };
-    println(s);
+    Console.WriteLine(s);
     return 0;
 }
 `
@@ -185,7 +211,7 @@ int main() {
         Err.A => "a",
         _ => "other",
     };
-    println(s);
+    Console.WriteLine(s);
     return 0;
 }
 `

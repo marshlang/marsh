@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,9 +13,36 @@ import (
 	"github.com/marshlang/marsh/internal/parser"
 )
 
+func stdPrelude(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, name := range []string{"io.mr", "fs.mr", "env.mr", "conv.mr"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "std", name))
+		if err != nil {
+			t.Fatalf("read std/%s: %v", name, err)
+		}
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func mergeStd(t *testing.T, src string) string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "use std.") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return stdPrelude(t) + strings.Join(lines, "\n")
+}
+
 func runSource(t *testing.T, src string) (int, string, string) {
 	t.Helper()
-	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	full := mergeStd(t, src)
+	tokens, lexErrs := lexer.New("test.mr", full).Tokenize()
 	if len(lexErrs) != 0 {
 		t.Fatalf("lex errors: %v", lexErrs)
 	}
@@ -71,7 +99,7 @@ class Inventory(pub int Available) : IReservable {
 class CheckoutService(priv IReservable inventory) {
     pub int!CheckoutError Run(int requested) {
         var remaining = inventory.Reserve(requested)?;
-        println($"Order reserved. Left: {remaining}");
+        Console.WriteLine($"Order reserved. Left: {remaining}");
         return remaining;
     }
 }
@@ -80,15 +108,15 @@ int main() {
     var service = new CheckoutService(new Inventory(8));
     var left = service.Run(3) or err {
         if err == CheckoutError.EmptyCart {
-            eprintln("Add at least one item.");
+            Console.ErrorLine("Add at least one item.");
         } else {
-            eprintln("Not enough stock.");
+            Console.ErrorLine("Not enough stock.");
         }
         return 1;
     };
 
     var safeLeft = service.Run(99) or 0;
-    println($"left={left} safe={safeLeft}");
+    Console.WriteLine($"left={left} safe={safeLeft}");
     return 0;
 }
 `
@@ -115,7 +143,7 @@ int!Err FailAlways() {
 int main() {
     var v = FailAlways() or err {
         if err == Err.Boom {
-            eprintln("caught boom");
+            Console.ErrorLine("caught boom");
         }
         return 7;
     };
@@ -147,7 +175,7 @@ class Dog(pub string Name) : Animal {
 
 int main() {
     Animal a = new Dog("Rex");
-    println(a.Speak());
+    Console.WriteLine(a.Speak());
     return 0;
 }
 `
@@ -163,7 +191,7 @@ int main() {
 func TestRunShortCircuitLogicalOps(t *testing.T) {
 	src := `
 bool Boom() {
-    println("BOOM");
+    Console.WriteLine("BOOM");
     return true;
 }
 
@@ -172,13 +200,13 @@ int main() {
         return 1;
     }
     if true || Boom() {
-        println("or-short-circuited");
+        Console.WriteLine("or-short-circuited");
     }
     if true && !false {
-        println("and-ok");
+        Console.WriteLine("and-ok");
     }
     if false || true {
-        println("or-ok");
+        Console.WriteLine("or-ok");
     }
     return 0;
 }
@@ -214,8 +242,8 @@ class Counter(pub int Step) : Base {
 
 int main() {
     var c = new Counter(5);
-    println(c.Next());
-    println(c.Next());
+    Console.WriteLine(c.Next());
+    Console.WriteLine(c.Next());
     return 0;
 }
 `
@@ -234,16 +262,16 @@ func TestRunListMapStringMethods(t *testing.T) {
 int main() {
     var nums = [1, 2];
     nums.Add(3);
-    println($"len={nums.Len()} has2={nums.Contains(2)} pop={nums.Pop()} lenAfter={nums.Len()}");
+    Console.WriteLine($"len={nums.Len()} has2={nums.Contains(2)} pop={nums.Pop()} lenAfter={nums.Len()}");
 
     var m = {"a": 1};
     m.Set("b", 2);
-    println($"mapLen={m.Len()} hasB={m.ContainsKey("b")} rem={m.Remove("a")} mapLen2={m.Len()}");
+    Console.WriteLine($"mapLen={m.Len()} hasB={m.ContainsKey("b")} rem={m.Remove("a")} mapLen2={m.Len()}");
 
     var s = "  Hello, Marsh!  ".Trim();
-    println($"{s.ToUpper()} | {s.StartsWith("Hello")} | {s.Contains("Marsh")}");
+    Console.WriteLine($"{s.ToUpper()} | {s.StartsWith("Hello")} | {s.Contains("Marsh")}");
     var parts = s.Split(", ");
-    println($"parts={parts.Len()} first={parts[0]} second={parts[1]}");
+    Console.WriteLine($"parts={parts.Len()} first={parts[0]} second={parts[1]}");
     return 0;
 }
 `
@@ -270,21 +298,21 @@ class Counter {
 
 int main() {
     var i = 5;
-    println($"post={i++} after={i}");
-    println($"pre={++i} after={i}");
-    println($"postDec={i--} after={i}");
-    println($"preDec={--i} after={i}");
+    Console.WriteLine($"post={i++} after={i}");
+    Console.WriteLine($"pre={++i} after={i}");
+    Console.WriteLine($"postDec={i--} after={i}");
+    Console.WriteLine($"preDec={--i} after={i}");
 
     var sum = 0;
     for var k = 0; k < 4; k++ {
         sum += k;
     }
-    println($"sum={sum}");
+    Console.WriteLine($"sum={sum}");
 
     var c = new Counter();
-    println($"fieldPost={c.n++} fieldPre={++c.n}");
+    Console.WriteLine($"fieldPost={c.n++} fieldPre={++c.n}");
     var list = [1, 2];
-    println($"idxPost={list[0]++} idxNow={list[0]}");
+    Console.WriteLine($"idxPost={list[0]++} idxNow={list[0]}");
     return 0;
 }
 `
@@ -320,18 +348,18 @@ int main() {
         }
         sum += n;
     }
-    println($"sum={sum}");
+    Console.WriteLine($"sum={sum}");
 
     var word = "hi!";
     var chars = "";
     foreach var ch in word {
         chars = $"{chars}{ch}-";
     }
-    println($"chars={chars}");
+    Console.WriteLine($"chars={chars}");
 
     var m = {"only": 99};
     foreach var k in m {
-        println($"map={k}:{m[k]}");
+        Console.WriteLine($"map={k}:{m[k]}");
     }
     return 0;
 }
@@ -360,12 +388,12 @@ int!Err FailInt() {
 
 int main() {
     FailVoid() or err {
-        println($"void caught: {err}");
+        Console.WriteLine($"void caught: {err}");
     };
     FailInt() or err {
-        println($"int caught: {err}");
+        Console.WriteLine($"int caught: {err}");
     };
-    println("continued");
+    Console.WriteLine("continued");
     return 0;
 }
 `
@@ -411,13 +439,13 @@ string Label(Priority p) {
 }
 
 int main() {
-    println(Label(Priority.Low));
-    println(Label(Priority.High));
+    Console.WriteLine(Label(Priority.Low));
+    Console.WriteLine(Label(Priority.High));
 
     Buy(99) or err {
         match err {
-            CheckoutError.EmptyCart => println("empty"),
-            CheckoutError.NotEnoughStock => println("no-stock"),
+            CheckoutError.EmptyCart => Console.WriteLine("empty"),
+            CheckoutError.NotEnoughStock => Console.WriteLine("no-stock"),
         }
     };
 
@@ -427,7 +455,7 @@ int main() {
         2 => "two",
         _ => "other",
     };
-    println(desc);
+    Console.WriteLine(desc);
     return 0;
 }
 `
@@ -449,36 +477,36 @@ use std.fs;
 
 int main() {
     var path = "` + path + `";
-    println($"existsBefore={fileExists(path)}");
+    Console.WriteLine($"existsBefore={File.Exists(path)}");
 
-    var missing = readFile(path) or "fallback";
-    println($"missing={missing}");
+    var missing = File.ReadAllText(path) or "fallback";
+    Console.WriteLine($"missing={missing}");
 
-    writeFile(path, "hello") or err {
-        eprintln($"write failed: {err}");
+    File.WriteAllText(path, "hello") or err {
+        Console.ErrorLine($"write failed: {err}");
         return 1;
     };
-    appendFile(path, " marsh") or err {
-        eprintln($"append failed: {err}");
+    File.AppendAllText(path, " marsh") or err {
+        Console.ErrorLine($"append failed: {err}");
         return 1;
     };
-    println($"existsAfter={fileExists(path)}");
+    Console.WriteLine($"existsAfter={File.Exists(path)}");
 
-    var content = readFile(path) or err {
+    var content = File.ReadAllText(path) or err {
         match err {
-            IoError.NotFound => eprintln("not found"),
-            IoError.PermissionDenied => eprintln("denied"),
-            IoError.Failed => eprintln("failed"),
+            IoError.NotFound => Console.ErrorLine("not found"),
+            IoError.PermissionDenied => Console.ErrorLine("denied"),
+            IoError.Failed => Console.ErrorLine("failed"),
         }
         return 1;
     };
-    println($"content={content}");
+    Console.WriteLine($"content={content}");
 
-    removeFile(path) or err {
-        eprintln($"remove failed: {err}");
+    File.Delete(path) or err {
+        Console.ErrorLine($"remove failed: {err}");
         return 1;
     };
-    println($"existsFinal={fileExists(path)}");
+    Console.WriteLine($"existsFinal={File.Exists(path)}");
     return 0;
 }
 `
@@ -502,26 +530,26 @@ func TestRunParseAndEnvAndExit(t *testing.T) {
 	t.Setenv("MARSH_TEST_NAME", "Marsh")
 	src := `
 int main() {
-    var n = parseInt(" 42 ") or 0;
-    var bad = parseInt("abc") or err {
+    var n = Convert.ToInt(" 42 ") or 0;
+    var bad = Convert.ToInt("abc") or err {
         match err {
-            ParseError.InvalidFormat => println("invalid-int"),
-            ParseError.Overflow => println("overflow-int"),
+            ParseError.InvalidFormat => Console.WriteLine("invalid-int"),
+            ParseError.Overflow => Console.WriteLine("overflow-int"),
         }
         return 1;
     };
-    var f = parseFloat("3.5") or 0.0;
-    var a = args();
-    var env = getEnv("MARSH_TEST_NAME");
-    var missing = getEnv("MARSH_DOES_NOT_EXIST_12345");
-    println($"n={n} f={f} args={a.Len()} env={env} missing={missing}");
+    var f = Convert.ToFloat("3.5") or 0.0;
+    var a = Environment.Args();
+    var env = Environment.Get("MARSH_TEST_NAME");
+    var missing = Environment.Get("MARSH_DOES_NOT_EXIST_12345");
+    Console.WriteLine($"n={n} f={f} args={a.Len()} env={env} missing={missing}");
     if bad == 0 {
         return 1;
     }
     return 0;
 }
 `
-	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	tokens, lexErrs := lexer.New("test.mr", stdPrelude(t)+src).Tokenize()
 	if len(lexErrs) != 0 {
 		t.Fatalf("lex errors: %v", lexErrs)
 	}
@@ -557,17 +585,17 @@ func TestRunParseSuccessAndArgsAndExit(t *testing.T) {
 	t.Setenv("MARSH_TEST_NAME", "Marsh")
 	src := `
 int main() {
-    var n = parseInt("42") or 0;
-    var f = parseFloat("2.5") or 0.0;
-    var a = args();
-    var env = getEnv("MARSH_TEST_NAME");
-    println($"n={n} f={f} first={a[0]} len={a.Len()} env={env}");
-    exit(3);
-    println("should-not-run");
+    var n = Convert.ToInt("42") or 0;
+    var f = Convert.ToFloat("2.5") or 0.0;
+    var a = Environment.Args();
+    var env = Environment.Get("MARSH_TEST_NAME");
+    Console.WriteLine($"n={n} f={f} first={a[0]} len={a.Len()} env={env}");
+    Environment.Exit(3);
+    Console.WriteLine("should-not-run");
     return 0;
 }
 `
-	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	tokens, lexErrs := lexer.New("test.mr", stdPrelude(t)+src).Tokenize()
 	if len(lexErrs) != 0 {
 		t.Fatalf("lex errors: %v", lexErrs)
 	}
@@ -617,11 +645,11 @@ class ExcitedGreeter : Greeter {
 int main() {
     string? missing = null;
     string? present = "Marsh";
-    println(missing ?? "default");
-    println(present ?? "default");
+    Console.WriteLine(missing ?? "default");
+    Console.WriteLine(present ?? "default");
 
     var g = new ExcitedGreeter();
-    println(g.Greet(present ?? "World"));
+    Console.WriteLine(g.Greet(present ?? "World"));
     return 0;
 }
 `
@@ -651,7 +679,7 @@ int main() {
     var p = new Person("Ada", "Lovelace");
     p.Nick = "Countess";
     p.Birthday();
-    println($"{p.FullName} ({p.Nick}), age={p.Age}");
+    Console.WriteLine($"{p.FullName} ({p.Nick}), age={p.Age}");
     return 0;
 }
 `
@@ -672,31 +700,31 @@ use std.io;
 use std.fs;
 
 int main() {
-    var line1 = readLine() ?? "eof";
-    var line2 = readLine() ?? "eof";
-    println($"lines={line1},{line2}");
+    var line1 = Console.ReadLine() ?? "eof";
+    var line2 = Console.ReadLine() ?? "eof";
+    Console.WriteLine($"lines={line1},{line2}");
 
-    var dir = pathJoin("` + base + `", "sub");
-    mkdir(dir) or err {
-        eprintln($"mkdir failed: {err}");
+    var dir = File.Join("` + base + `", "sub");
+    File.CreateDir(dir) or err {
+        Console.ErrorLine($"mkdir failed: {err}");
         return 1;
     };
-    var file = pathJoin(dir, "a.txt");
-    writeFile(file, "ok") or err {
+    var file = File.Join(dir, "a.txt");
+    File.WriteAllText(file, "ok") or err {
         return 1;
     };
-    var entries = listDir(dir) or [];
-    println($"isDir={isDir(dir)} count={entries.Len()} first={entries[0]}");
+    var entries = File.ListDir(dir) or [];
+    Console.WriteLine($"isDir={File.IsDir(dir)} count={entries.Len()} first={entries[0]}");
 
-    var t0 = nowMs();
-    sleep(1);
-    var t1 = nowMs();
-    var r = randInt(10, 20);
-    println($"timeOk={t1 >= t0} randOk={r >= 10 && r < 20}");
+    var t0 = Environment.NowMs();
+    Environment.Sleep(1);
+    var t1 = Environment.NowMs();
+    var r = Environment.RandInt(10, 20);
+    Console.WriteLine($"timeOk={t1 >= t0} randOk={r >= 10 && r < 20}");
     return 0;
 }
 `
-	tokens, lexErrs := lexer.New("test.mr", src).Tokenize()
+	tokens, lexErrs := lexer.New("test.mr", mergeStd(t, src)).Tokenize()
 	if len(lexErrs) != 0 {
 		t.Fatalf("lex errors: %v", lexErrs)
 	}
@@ -752,15 +780,15 @@ int main() {
     var factor = 3;
     Func<int, int> mul = x => x * factor;
     Func<void> sayHi = () => {
-        println("hi from lambda");
+        Console.WriteLine("hi from lambda");
     };
 
     sayHi();
-    println($"dbl={dbl(5)} add={add(4, 6)} mul={mul(7)}");
+    Console.WriteLine($"dbl={dbl(5)} add={add(4, 6)} mul={mul(7)}");
 
     var threshold = 2;
     var big = Filter([1, 2, 3, 4, 5], x => x > threshold);
-    println($"big={big.Len()} first={big[0]} last={big[big.Len() - 1]}");
+    Console.WriteLine($"big={big.Len()} first={big[0]} last={big[big.Len() - 1]}");
     return 0;
 }
 `
@@ -788,7 +816,7 @@ class Dog(string dogName, pub string Breed) : Animal(dogName) {
 
 int main() {
     Animal a = new Dog("Rex", "Husky");
-    println(a.Speak());
+    Console.WriteLine(a.Speak());
     return 0;
 }
 `
@@ -814,21 +842,21 @@ int main() {
     User? nobody = null;
     User? ada = new User("Ada");
 
-    println(nobody?.Name ?? "anon");
-    println(ada?.Name ?? "anon");
-    println(nobody?.Upper() ?? "none");
-    println(ada?.Upper() ?? "none");
+    Console.WriteLine(nobody?.Name ?? "anon");
+    Console.WriteLine(ada?.Name ?? "anon");
+    Console.WriteLine(nobody?.Upper() ?? "none");
+    Console.WriteLine(ada?.Upper() ?? "none");
 
     string? greeting = "hello";
     if greeting != null {
-        println(greeting.ToUpper());
+        Console.WriteLine(greeting.ToUpper());
     }
 
     string? empty = null;
     if empty == null {
-        println("was-null");
+        Console.WriteLine("was-null");
     } else {
-        println(empty.ToUpper());
+        Console.WriteLine(empty.ToUpper());
     }
     return 0;
 }
@@ -863,8 +891,8 @@ int main() {
     Animal b = new Cat("Mittens");
     Animal? c = null;
 
-    println($"aDog={a is Dog} aAnimal={a is Animal} aPet={a is IPet} aCat={a is Cat}");
-    println($"bDog={b is Dog} bCat={b is Cat} cDog={c is Dog}");
+    Console.WriteLine($"aDog={a is Dog} aAnimal={a is Animal} aPet={a is IPet} aCat={a is Cat}");
+    Console.WriteLine($"bDog={b is Dog} bCat={b is Cat} cDog={c is Dog}");
     return 0;
 }
 `
@@ -887,17 +915,17 @@ string Greet(string name, string prefix = "Hello", string suffix = "!") {
 class Logger {
     pub void Log(string msg, bool shout = false) {
         if shout {
-            println(msg.ToUpper());
+            Console.WriteLine(msg.ToUpper());
         } else {
-            println(msg);
+            Console.WriteLine(msg);
         }
     }
 }
 
 int main() {
-    println(Greet("Marsh"));
-    println(Greet("Marsh", "Hi"));
-    println(Greet("Marsh", "Hey", "?"));
+    Console.WriteLine(Greet("Marsh"));
+    Console.WriteLine(Greet("Marsh", "Hi"));
+    Console.WriteLine(Greet("Marsh", "Hey", "?"));
 
     var log = new Logger();
     log.Log("quiet");
@@ -952,11 +980,11 @@ int main() {
     var strBox = new Box<string>("marsh");
     var pair = new Pair<string, int>("age", 7);
 
-    println($"boxes={intBox.Get()},{strBox.Get()} pair={pair.First}:{pair.Second}");
-    println($"id={Identity<int>(9)},{Identity("ok")} first={FirstItem([10, 20, 30])}");
+    Console.WriteLine($"boxes={intBox.Get()},{strBox.Get()} pair={pair.First}:{pair.Second}");
+    Console.WriteLine($"id={Identity<int>(9)},{Identity("ok")} first={FirstItem([10, 20, 30])}");
 
     var doubled = Transform([1, 2, 3], x => x * 10);
-    println($"tx={doubled[0]},{doubled[1]},{doubled[2]}");
+    Console.WriteLine($"tx={doubled[0]},{doubled[1]},{doubled[2]}");
     return 0;
 }
 `
@@ -992,7 +1020,7 @@ int main() {
     var a = Calc(true) or 0;
     var b = Calc(false) or 0;
     var label = a > 0 ? "pos" : "neg";
-    println($"a={a} b={b} label={label}");
+    Console.WriteLine($"a={a} b={b} label={label}");
     return 0;
 }
 `
@@ -1016,12 +1044,12 @@ int main() {
     var b = new User("Ala", 22);
     var c = new User("Jan", 17);
 
-    println($"eq={a == b} neq={a != c} diff={a == c}");
-    println(a);
+    Console.WriteLine($"eq={a == b} neq={a != c} diff={a == c}");
+    Console.WriteLine(a);
 
     var p1 = new Point<int>(1, 2);
     var p2 = new Point<int>(1, 2);
-    println($"ptEq={p1 == p2}");
+    Console.WriteLine($"ptEq={p1 == p2}");
     return 0;
 }
 `
@@ -1048,7 +1076,7 @@ Func<int> MakeCounter(int start) {
 int main() {
     var c1 = MakeCounter(10);
     var c2 = MakeCounter(0);
-    println($"c1={c1()},{c1()} c2={c2()}");
+    Console.WriteLine($"c1={c1()},{c1()} c2={c2()}");
 
     var total = 0;
     Func<int, void> add = n => {
@@ -1057,7 +1085,7 @@ int main() {
     Func<int> get = () => total;
     add(5);
     add(7);
-    println($"total={total} get={get()}");
+    Console.WriteLine($"total={total} get={get()}");
     return 0;
 }
 `
@@ -1093,7 +1121,7 @@ int main() {
     var a = Counter.Next();
     var b = Counter.Next();
     Counter.Total += 10;
-    println($"{g.Name} {a} {b} {Counter.Total}");
+    Console.WriteLine($"{g.Name} {a} {b} {Counter.Total}");
     return 0;
 }
 `
@@ -1112,31 +1140,31 @@ func TestRunDefer(t *testing.T) {
 @error enum Err { Boom }
 
 int!Err FailWithDefer() {
-    defer println("cleanup-fail");
-    println("before-fail");
+    defer Console.WriteLine("cleanup-fail");
+    Console.WriteLine("before-fail");
     fail Err.Boom;
 }
 
 int!Err PropagateWithDefer() {
     defer {
-        println("cleanup-prop");
+        Console.WriteLine("cleanup-prop");
     }
     var x = FailWithDefer()?;
     return x;
 }
 
 int ReturnOrder() {
-    defer println("second");
-    defer println("first");
-    println("body");
+    defer Console.WriteLine("second");
+    defer Console.WriteLine("first");
+    Console.WriteLine("body");
     return 42;
 }
 
 int main() {
     var r = ReturnOrder();
-    println($"ret={r}");
+    Console.WriteLine($"ret={r}");
     PropagateWithDefer() or err {
-        println($"caught={err}");
+        Console.WriteLine($"caught={err}");
     };
     return 0;
 }
@@ -1175,12 +1203,12 @@ int main() {
     Animal b = new Cat("Mittens");
 
     if a is Dog d {
-        println(d.Bark());
+        Console.WriteLine(d.Bark());
     }
     if b is Dog d2 {
-        println(d2.Bark());
+        Console.WriteLine(d2.Bark());
     } else {
-        println("not-a-dog");
+        Console.WriteLine("not-a-dog");
     }
     return 0;
 }
@@ -1202,16 +1230,16 @@ int main() {
     foreach var i in 1..6 {
         sum += i;
     }
-    println($"sum={sum}");
+    Console.WriteLine($"sum={sum}");
 
     var nums = [10, 20, 30, 40, 50];
     var mid = nums[1..4];
     var head = nums[..2];
     var tail = nums[3..];
-    println($"mid={mid} head={head} tail={tail}");
+    Console.WriteLine($"mid={mid} head={head} tail={tail}");
 
     var word = "MarshLang";
-    println($"s1={word[0..5]} s2={word[5..]} s3={word[..5]}");
+    Console.WriteLine($"s1={word[0..5]} s2={word[5..]} s3={word[..5]}");
     return 0;
 }
 `
@@ -1267,7 +1295,7 @@ int main() {
         }
         out = $"{out}{n},";
     }
-    println(out);
+    Console.WriteLine(out);
     return 0;
 }
 `
@@ -1327,7 +1355,7 @@ func TestRunExpressionBodiedFuncsAndMethods(t *testing.T) {
 	src := `
 int Add(int a, int b) => a + b;
 int Double(this int x) => x * 2;
-void Say(string msg) => println(msg);
+void Say(string msg) => Console.WriteLine(msg);
 
 class Person(pub string Name) {
     pub string Greet() => $"Hi, {Name}!";
@@ -1337,7 +1365,7 @@ class Person(pub string Name) {
 int main() {
     var p = new Person("Ada");
     Say(p.Greet());
-    println($"{Add(3, 4)} {5.Double()} {Person.Tag()}");
+    Console.WriteLine($"{Add(3, 4)} {5.Double()} {Person.Tag()}");
     return 0;
 }
 `
@@ -1356,9 +1384,9 @@ func TestRunNamedArguments(t *testing.T) {
 string Greet(string name, string prefix = "Hello", string suffix = "!") => $"{prefix}, {name}{suffix}";
 
 int main() {
-    println(Greet(name: "Ada", suffix: "?"));
-    println(Greet("Ada", suffix: "..."));
-    println(Greet(prefix: "Yo", name: "Marsh"));
+    Console.WriteLine(Greet(name: "Ada", suffix: "?"));
+    Console.WriteLine(Greet("Ada", suffix: "..."));
+    Console.WriteLine(Greet(prefix: "Yo", name: "Marsh"));
     return 0;
 }
 `
@@ -1383,7 +1411,7 @@ string Classify(int n) => match n {
 };
 
 int main() {
-    println($"{Classify(0)} {Classify(2)} {Classify(-5)} {Classify(10)} {Classify(9)}");
+    Console.WriteLine($"{Classify(0)} {Classify(2)} {Classify(-5)} {Classify(10)} {Classify(9)}");
     return 0;
 }
 `
@@ -1411,12 +1439,12 @@ func TestRunTuplesAndDestructuring(t *testing.T) {
 
 int main() {
     var (lo, hi) = MinMax([5, 1, 9, 3]);
-    println($"min={lo} max={hi}");
+    Console.WriteLine($"min={lo} max={hi}");
 
     var pair = ("Ada", 22);
-    println($"{pair.Item1}:{pair.Item2} eq={pair == ("Ada", 22)} str={pair}");
+    Console.WriteLine($"{pair.Item1}:{pair.Item2} eq={pair == ("Ada", 22)} str={pair}");
     var (_, age) = pair;
-    println($"age={age}");
+    Console.WriteLine($"age={age}");
     return 0;
 }
 `
@@ -1435,10 +1463,10 @@ func TestRunNegativeIndexing(t *testing.T) {
 int main() {
     var nums = [10, 20, 30, 40];
     nums[-1] = 99;
-    println($"last={nums[-1]} prev={nums[-2]} slice={nums[-2..]} trim={nums[..-1]}");
+    Console.WriteLine($"last={nums[-1]} prev={nums[-2]} slice={nums[-2..]} trim={nums[..-1]}");
 
     var word = "Marsh!";
-    println($"ch={word[-1]} tail={word[-2..]} init={word[..-1]}");
+    Console.WriteLine($"ch={word[-1]} tail={word[-2..]} init={word[..-1]}");
     return 0;
 }
 `
@@ -1458,7 +1486,7 @@ int main() {
     var job = spawn {
         return 21 * 2;
     };
-    println($"job={job.Await()}");
+    Console.WriteLine($"job={job.Await()}");
 
     var ch = new Chan<int>(5);
     spawn {
@@ -1472,7 +1500,7 @@ int main() {
     foreach var val in ch {
         sum += val;
     }
-    println($"sum={sum}");
+    Console.WriteLine($"sum={sum}");
     return 0;
 }
 `

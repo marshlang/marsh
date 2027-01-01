@@ -34,6 +34,7 @@ func readAllMsgs(t *testing.T, data []byte) []map[string]any {
 }
 
 func TestLSPFullLifecycle(t *testing.T) {
+	t.Setenv("MARSH_STD", "../../std")
 	var in, out bytes.Buffer
 	uri := PathToURI("/tmp/marsh_lsp_sample.mr")
 
@@ -56,13 +57,15 @@ func TestLSPFullLifecycle(t *testing.T) {
 	})
 
 	// 3. didChange with valid OOP code
-	goodSrc := `class User(pub string Name) {
+	goodSrc := `use std.io;
+
+class User(pub string Name) {
 pub string Greet() => $"Hi, {Name}";
 }
 
 int main() {
     var u = new User("Ada");
-    println(u.Greet());
+    Console.WriteLine(u.Greet());
     return 0;
 }
 `
@@ -82,7 +85,7 @@ int main() {
 		"method":  "textDocument/hover",
 		"params": map[string]any{
 			"textDocument": map[string]any{"uri": uri},
-			"position":     map[string]any{"line": 5, "character": 17},
+			"position":     map[string]any{"line": 7, "character": 17},
 		},
 	})
 
@@ -118,7 +121,7 @@ int main() {
 		"method":  "textDocument/completion",
 		"params": map[string]any{
 			"textDocument": map[string]any{"uri": uri},
-			"position":     map[string]any{"line": 10, "character": 5},
+			"position":     map[string]any{"line": 12, "character": 5},
 		},
 	})
 
@@ -183,6 +186,7 @@ int main() {
 }
 
 func TestLSPSemanticTokensAndNavigation(t *testing.T) {
+	t.Setenv("MARSH_STD", "../../std")
 	var in, out bytes.Buffer
 	uri := PathToURI("/tmp/marsh_lsp_nav.mr")
 
@@ -192,7 +196,7 @@ func TestLSPSemanticTokensAndNavigation(t *testing.T) {
 
 int main() {
     var u = new User("Ada");
-    println(u.Greet("Hi"));
+    Console.WriteLine(u.Greet("Hi"));
     // use 
     // u?.
     // u.Greet("Hi", 
@@ -213,34 +217,34 @@ int main() {
 		"method":  "textDocument/semanticTokens/full",
 		"params":  map[string]any{"textDocument": map[string]any{"uri": uri}},
 	})
-	// 2: definition on `Greet` in `u.Greet("Hi")` (line 6, char 15)
+	// 2: definition on `Greet` in `u.Greet("Hi")` (line 6, char 25)
 	sendMsg(t, &in, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
 		"method":  "textDocument/definition",
 		"params": map[string]any{
 			"textDocument": map[string]any{"uri": uri},
-			"position":     map[string]any{"line": 6, "character": 15},
+			"position":     map[string]any{"line": 6, "character": 25},
 		},
 	})
-	// 3: definition on local var `u` (line 6, char 12)
+	// 3: definition on local var `u` (line 6, char 22)
 	sendMsg(t, &in, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      3,
 		"method":  "textDocument/definition",
 		"params": map[string]any{
 			"textDocument": map[string]any{"uri": uri},
-			"position":     map[string]any{"line": 6, "character": 12},
+			"position":     map[string]any{"line": 6, "character": 22},
 		},
 	})
-	// 4: hover on `u.Greet` (line 6, char 15)
+	// 4: hover on `u.Greet` (line 6, char 25)
 	sendMsg(t, &in, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      4,
 		"method":  "textDocument/hover",
 		"params": map[string]any{
 			"textDocument": map[string]any{"uri": uri},
-			"position":     map[string]any{"line": 6, "character": 15},
+			"position":     map[string]any{"line": 6, "character": 25},
 		},
 	})
 	// 5: completion after `use ` (line 7, char 11)
