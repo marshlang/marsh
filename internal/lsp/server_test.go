@@ -57,7 +57,7 @@ func TestLSPFullLifecycle(t *testing.T) {
 	})
 
 	// 3. didChange with valid OOP code
-	goodSrc := `use std.io;
+	goodSrc := `use System.Console;
 
 class User(pub string Name) {
 pub string Greet() => $"Hi, {Name}";

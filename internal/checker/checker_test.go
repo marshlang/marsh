@@ -13,7 +13,7 @@ import (
 func stdPrelude(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, name := range []string{"io.mr", "fs.mr", "env.mr", "conv.mr"} {
+	for _, name := range []string{"System/Console.mr", "System/IO.mr", "System/Environment.mr", "System/Convert.mr"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "std", name))
 		if err != nil {
 			t.Fatalf("read std/%s: %v", name, err)
@@ -29,7 +29,7 @@ func checkSource(t *testing.T, src string) []Error {
 	var lines []string
 	for _, line := range strings.Split(src, "\n") {
 		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "use std.") {
+		if strings.HasPrefix(trim, "use System.") {
 			continue
 		}
 		lines = append(lines, line)
@@ -49,7 +49,7 @@ func checkSource(t *testing.T, src string) []Error {
 
 func TestCheckDesignExample(t *testing.T) {
 	src := `
-use std.io;
+use System.Console;
 
 @error
 enum CheckoutError {

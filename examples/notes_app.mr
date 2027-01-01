@@ -1,8 +1,8 @@
-use std.io;
-use std.fs;
-use std.json;
-use std.collections;
-use std.math;
+use System.Console;
+use System.IO;
+use System.Text.Json;
+use System.Collections;
+use System.Math;
 
 @error
 enum NoteError {

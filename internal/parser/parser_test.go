@@ -9,7 +9,7 @@ import (
 
 func TestParseDesignExample(t *testing.T) {
 	src := `
-use std.io;
+use System.Console;
 
 @error
 enum CheckoutError {

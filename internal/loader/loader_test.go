@@ -35,7 +35,7 @@ pub class Vec2(pub int X, pub int Y) {
 }
 `)
 	entry := writeTempFile(t, dir, "main.mr", `
-use std.io;
+use System.Console;
 use math.vec;
 
 int main() {
@@ -101,10 +101,10 @@ int main() { return 0; }
 func TestLoadStdMarshModules(t *testing.T) {
 	dir := t.TempDir()
 	entry := writeTempFile(t, dir, "main.mr", `
-use std.io;
-use std.math;
-use std.path;
-use std.string;
+use System.Console;
+use System.Math;
+use System.IO;
+use System.Text;
 
 int main() {
     Console.WriteLine($"math={Abs(-7)},{Clamp(15, 0, 10)},{Pow(2, 5)},{Sum([1, 2, 3, 4])},{Factorial(5)}");
@@ -187,8 +187,8 @@ int main() {
 func TestLoadStdCollections(t *testing.T) {
 	dir := t.TempDir()
 	entry := writeTempFile(t, dir, "main.mr", `
-use std.io;
-use std.collections;
+use System.Console;
+use System.Collections;
 
 int main() {
     var nums = Range(1, 6);
@@ -255,7 +255,7 @@ pub int Sum(Point p) {
 }
 `)
 	entry := writeTempFile(t, dir, "main.mr", `
-use std.io;
+use System.Console;
 use ui.point as ui;
 use math.point as math;
 
@@ -294,8 +294,8 @@ int main() {
 func TestExtensionMethodsAndChaining(t *testing.T) {
 	dir := t.TempDir()
 	entry := writeTempFile(t, dir, "main.mr", `
-use std.io;
-use std.collections;
+use System.Console;
+use System.Collections;
 
 int Double(this int x) {
     return x * 2;

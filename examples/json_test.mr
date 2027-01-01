@@ -1,5 +1,5 @@
-use std.testing;
-use std.json;
+use System.Testing;
+use System.Text.Json;
 
 void TestParseObjectAndNavigate() {
     var doc = ParseJson("{\"name\":\"Marsh\",\"stars\":42,\"ratio\":3.5,\"ok\":true,\"none\":null,\"tags\":[\"fast\",\"oop\"]}") or err {

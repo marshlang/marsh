@@ -1,6 +1,6 @@
-use std.testing;
-use std.math;
-use std.collections;
+use System.Testing;
+use System.Math;
+use System.Collections;
 
 void TestMathHelpers() {
     AssertEq(Abs(-7), 7);

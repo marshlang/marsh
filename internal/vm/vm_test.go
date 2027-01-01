@@ -16,7 +16,7 @@ import (
 func stdPrelude(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, name := range []string{"io.mr", "fs.mr", "env.mr", "conv.mr"} {
+	for _, name := range []string{"System/Console.mr", "System/IO.mr", "System/Environment.mr", "System/Convert.mr"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "std", name))
 		if err != nil {
 			t.Fatalf("read std/%s: %v", name, err)
@@ -31,7 +31,7 @@ func mergeStd(t *testing.T, src string) string {
 	t.Helper()
 	var lines []string
 	for _, line := range strings.Split(src, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "use std.") {
+		if strings.HasPrefix(strings.TrimSpace(line), "use System.") {
 			continue
 		}
 		lines = append(lines, line)
@@ -71,7 +71,7 @@ func runSource(t *testing.T, src string) (int, string, string) {
 
 func TestRunDesignCheckoutExample(t *testing.T) {
 	src := `
-use std.io;
+use System.Console;
 
 @error
 enum CheckoutError {
@@ -472,8 +472,8 @@ int main() {
 func TestRunStdFs(t *testing.T) {
 	path := filepath.ToSlash(filepath.Join(t.TempDir(), "notes.txt"))
 	src := `
-use std.io;
-use std.fs;
+use System.Console;
+use System.IO;
 
 int main() {
     var path = "` + path + `";
@@ -696,8 +696,8 @@ int main() {
 func TestRunInputDirsTimeAndRand(t *testing.T) {
 	base := filepath.ToSlash(t.TempDir())
 	src := `
-use std.io;
-use std.fs;
+use System.Console;
+use System.IO;
 
 int main() {
     var line1 = Console.ReadLine() ?? "eof";
