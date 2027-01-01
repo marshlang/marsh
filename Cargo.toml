@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/marsh-frontend",
     "crates/marsh-core",
+    "crates/marsh-gc",
     "crates/marsh-vm",
     "crates/marsh-cli",
     "crates/marsh-lsp",

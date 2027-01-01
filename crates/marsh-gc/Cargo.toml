@@ -1,0 +1,6 @@
+[package]
+name = "marsh-gc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

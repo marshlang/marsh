@@ -23,6 +23,10 @@ name = "marsh-frontend"
 version = "0.1.0-dev"
 
 [[package]]
+name = "marsh-gc"
+version = "0.1.0-dev"
+
+[[package]]
 name = "marsh-lsp"
 version = "0.1.0-dev"
 dependencies = [
