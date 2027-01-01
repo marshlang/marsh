@@ -13,12 +13,18 @@ import (
 func stdPrelude(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, name := range []string{"System/Console.mr", "System/IO.mr", "System/Environment.mr", "System/Convert.mr"} {
+	for _, name := range []string{"System/Text.mr", "System/Console.mr", "System/IO.mr", "System/Environment.mr", "System/Convert.mr"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "std", name))
 		if err != nil {
 			t.Fatalf("read std/%s: %v", name, err)
 		}
-		b.Write(data)
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "use System.") {
+				continue
+			}
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
 		b.WriteByte('\n')
 	}
 	return b.String()

@@ -1,0 +1,89 @@
+use System;
+
+@test("Collections helpers cover LINQ-style operations")
+void TestCollectionsExpanded() {
+    var nums = Range(1, 7);
+    Assert.Eq(Count(nums, x => x % 2 == 0), 3);
+
+    var taken = Take(nums, 3);
+    Assert.Eq(taken.Len(), 3);
+    Assert.Eq(taken[0], 1);
+    Assert.Eq(taken[2], 3);
+
+    var skipped = Skip(nums, 4);
+    Assert.Eq(skipped.Len(), 2);
+    Assert.Eq(skipped[0], 5);
+
+    Assert.Eq(FirstOrNull(nums) ?? -1, 1);
+    Assert.Eq(LastOrNull(nums) ?? -1, 6);
+
+    List<int> empty = [];
+    Assert.Null(FirstOrNull(empty));
+    Assert.Null(LastOrNull(empty));
+
+    Assert.Eq(Find(nums, x => x > 4) ?? -1, 5);
+    Assert.Eq(FindIndex(nums, x => x == 4), 3);
+    Assert.Eq(FindIndex(nums, x => x == 99), -1);
+
+    var uniq = Distinct([1, 2, 2, 3, 1, 4]);
+    Assert.Eq(uniq.Len(), 4);
+    Assert.Eq(uniq[3], 4);
+}
+
+@test("Text and StringBuilder helpers")
+void TestTextAndStringBuilder() {
+    var sb = new StringBuilder();
+    sb.Append("Hello");
+    sb.Append(", ");
+    sb.AppendLine("Marsh!");
+    Assert.Eq(sb.ToString(), "Hello, Marsh!\n");
+    Assert.Eq(sb.Len(), 14);
+    sb.Clear();
+    Assert.Eq(sb.Len(), 0);
+
+    Assert.Eq(Text.PadLeft("7", 3, "0"), "007");
+    Assert.Eq(Text.PadRight("hi", 5, "."), "hi...");
+    Assert.Eq(Text.Replace("a-b-c", "-", "/"), "a/b/c");
+    Assert.Eq(Text.Lines("a\r\nb\nc").Len(), 3);
+    var words = Text.Words("  one   two three  ");
+    Assert.Eq(words.Len(), 3);
+    Assert.Eq(words[1], "two");
+}
+
+@test("Math int and float helpers")
+void TestMathExpanded() {
+    Assert.Eq(Math.Gcd(48, 18), 6);
+    Assert.Eq(Math.Lcm(4, 6), 12);
+    Assert.True(Math.IsPrime(17));
+    Assert.False(Math.IsPrime(1));
+    Assert.False(Math.IsPrime(15));
+
+    Assert.Eq(Math.AbsFloat(-2.5), 2.5);
+    Assert.Eq(Math.MinFloat(1.5, 2.5), 1.5);
+    Assert.Eq(Math.MaxFloat(1.5, 2.5), 2.5);
+    Assert.Eq(Math.ClampFloat(5.0, 0.0, 3.0), 3.0);
+    Assert.Eq(Math.SumFloat([1.0, 2.0, 3.0]), 6.0);
+    Assert.Eq(Math.Avg([2.0, 4.0, 6.0]), 4.0);
+}
+
+@test("Path and File line helpers")
+void!IoError TestIOExpanded() {
+    Assert.Eq(Path.GetFileNameWithoutExtension("dir/sub/app.mr"), "app");
+    Assert.Eq(Path.ChangeExtension("dir/sub/app.mr", ".mrb"), "dir/sub/app.mrb");
+    Assert.True(Path.IsAbsolute("/usr/bin/marsh"));
+    Assert.False(Path.IsAbsolute("src/main.mr"));
+
+    var tmp = "/tmp/marsh_stdlib_lines_test.txt";
+    File.WriteAllLines(tmp, ["one", "two", "three"])?;
+    var lines = File.ReadAllLines(tmp)?;
+    Assert.Eq(lines.Len(), 3);
+    Assert.Eq(lines[1], "two");
+    File.Delete(tmp)?;
+}
+
+@test("DateTime UTC formatting")
+void TestDateTime() {
+    var dt = DateTime.FromUnixMs(1704067200000);
+    Assert.Eq(dt.ToIsoString(), "2024-01-01T00:00:00Z");
+    Assert.Gt(DateTime.NowUnixMs(), 0);
+}
