@@ -265,6 +265,79 @@ func (c *Checker) instantiateFunc(d *ast.FuncDecl, typeArgs []*ir.Type, span tok
 	return fn
 }
 
+func (c *Checker) lookupGenericMethod(cls *ir.Class, name string) (*ir.Class, *ast.MethodDecl) {
+	for cur := cls; cur != nil; cur = cur.Base {
+		if ms, ok := c.genericMethods[cur.Name]; ok {
+			if md, ok := ms[name]; ok {
+				return cur, md
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (c *Checker) instantiateMethod(owner *ir.Class, md *ast.MethodDecl, typeArgs []*ir.Type, span token.Span) *ir.Method {
+	if len(typeArgs) != len(md.TypeParams) {
+		c.addError(span, "method '%s.%s' expects %d type arguments, got %d", owner.Name, md.Name, len(md.TypeParams), len(typeArgs))
+		return &ir.Method{Name: md.Name, Owner: owner.Name, ReturnType: ir.Invalid}
+	}
+	name := mangleName(md.Name, typeArgs)
+	if existing, ok := owner.Methods[name]; ok {
+		return existing
+	}
+
+	m := &ir.Method{
+		Name:       name,
+		Owner:      owner.Name,
+		Visibility: int(md.Visibility),
+		IsStatic:   md.IsStatic,
+		IsAbstract: md.IsAbstract,
+		IsVirtual:  md.IsVirtual,
+		IsOverride: md.IsOverride,
+		IsExtern:   md.IsExtern,
+		NativeName: md.NativeName,
+	}
+	owner.Methods[name] = m
+	owner.MethodList = append(owner.MethodList, m)
+
+	savedEnv := c.typeParamEnv
+	savedMod := c.curModule
+	savedClass := c.curClass
+	savedRet := c.curRetType
+
+	c.typeParamEnv = makeTypeEnv(md.TypeParams, typeArgs)
+	c.curModule = md.Span.File
+	c.curClass = owner
+
+	m.Params = c.resolveParams(md.Params)
+	m.ReturnType = c.resolveType(md.ReturnType)
+	c.curRetType = m.ReturnType
+
+	if md.Body != nil {
+		sc := newScope(nil)
+		for _, p := range m.Params {
+			sc.define(p.Name, p.Type)
+		}
+		m.Body = c.checkBlock(md.Body, sc)
+	}
+
+	c.typeParamEnv = savedEnv
+	c.curModule = savedMod
+	c.curClass = savedClass
+	c.curRetType = savedRet
+	return m
+}
+
+func (c *Checker) inferMethodTypeArgs(md *ast.MethodDecl, astArgs []ast.Expr, sc *scope) []*ir.Type {
+	fake := &ast.FuncDecl{
+		Name:       md.Name,
+		TypeParams: md.TypeParams,
+		Params:     md.Params,
+		ReturnType: md.ReturnType,
+	}
+	return c.inferTypeArgs(fake, astArgs, sc)
+}
+
 func (c *Checker) inferTypeArgs(d *ast.FuncDecl, astArgs []ast.Expr, sc *scope) []*ir.Type {
 	paramSet := make(map[string]bool, len(d.TypeParams))
 	for _, tp := range d.TypeParams {

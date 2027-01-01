@@ -73,6 +73,7 @@ type Checker struct {
 	genericClasses map[string]*ast.ClassDecl
 	genericIfaces  map[string]*ast.InterfaceDecl
 	genericFuncs   map[string]*ast.FuncDecl
+	genericMethods map[string]map[string]*ast.MethodDecl
 }
 
 // New creates a new typechecker instance.
@@ -94,6 +95,7 @@ func New() *Checker {
 		genericClasses: make(map[string]*ast.ClassDecl),
 		genericIfaces:  make(map[string]*ast.InterfaceDecl),
 		genericFuncs:   make(map[string]*ast.FuncDecl),
+		genericMethods: make(map[string]map[string]*ast.MethodDecl),
 	}
 	return c
 }
@@ -542,6 +544,13 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 
 	// Method signatures.
 	for _, md := range d.Methods {
+		if len(md.TypeParams) > 0 {
+			if c.genericMethods[cls.Name] == nil {
+				c.genericMethods[cls.Name] = make(map[string]*ast.MethodDecl)
+			}
+			c.genericMethods[cls.Name][md.Name] = md
+			continue
+		}
 		if _, dup := cls.Methods[md.Name]; dup {
 			c.addError(md.Span, "duplicate method '%s' in class '%s'", md.Name, cls.Name)
 			continue
@@ -741,7 +750,7 @@ func (c *Checker) checkClassBody(d *ast.ClassDecl) {
 
 	// Check method bodies.
 	for _, md := range d.Methods {
-		if md.Body == nil {
+		if md.Body == nil || len(md.TypeParams) > 0 {
 			continue
 		}
 		m := cls.Methods[md.Name]
@@ -1506,6 +1515,20 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			if _, inScope := sc.lookup(aliasIdent.Name); !inScope {
 				if cls, ok := c.lookupClassScoped("", aliasIdent.Name); ok {
 					m := c.lookupMethodInHierarchy(cls, mem.Name)
+					if m == nil {
+						if owner, md := c.lookupGenericMethod(cls, mem.Name); md != nil && md.IsStatic {
+							var tArgs []*ir.Type
+							if len(ex.TypeArgs) > 0 {
+								tArgs = make([]*ir.Type, len(ex.TypeArgs))
+								for i, ta := range ex.TypeArgs {
+									tArgs[i] = c.resolveType(ta)
+								}
+							} else {
+								tArgs = c.inferMethodTypeArgs(md, ex.Args, sc)
+							}
+							m = c.instantiateMethod(owner, md, tArgs, ex.Span)
+						}
+					}
 					if m == nil || !m.IsStatic {
 						c.addError(ex.Span, "class '%s' has no static method '%s'", cls.Name, mem.Name)
 						r := &ir.Call{FuncName: cls.Name + "." + mem.Name}
@@ -1595,6 +1618,21 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 		case ir.TypeClass:
 			cls := c.prog.Classes[objType.Name]
 			m := c.lookupMethodInHierarchy(cls, mem.Name)
+			if m == nil {
+				if owner, md := c.lookupGenericMethod(cls, mem.Name); md != nil && !md.IsStatic {
+					var tArgs []*ir.Type
+					if len(ex.TypeArgs) > 0 {
+						tArgs = make([]*ir.Type, len(ex.TypeArgs))
+						for i, ta := range ex.TypeArgs {
+							tArgs[i] = c.resolveType(ta)
+						}
+					} else {
+						tArgs = c.inferMethodTypeArgs(md, ex.Args, sc)
+					}
+					m = c.instantiateMethod(owner, md, tArgs, ex.Span)
+					r.Method = m.Name
+				}
+			}
 			if m == nil {
 				c.addError(ex.Span, "class '%s' has no method '%s'", cls.Name, mem.Name)
 				r.Type = ir.Invalid
