@@ -28,6 +28,8 @@ type docAnalysis struct {
 	path        string
 	src         string
 	file        *ast.File
+	entryFile   *ast.File
+	imports     []importInfo
 	allDecls    []ast.Decl
 	diagnostics []Diagnostic
 	symbols     []symInfo
@@ -172,12 +174,15 @@ func (s *Server) analyze(uri, src string) *docAnalysis {
 	}
 
 	// Load entry file + transitive imports using in-memory buffer where open.
-	merged, diags := s.loadWithOverlays(path, src, res.absFiles)
+	merged, entryFile, imports, diags := s.loadWithOverlays(path, src, res.absFiles)
+	hasSyntaxErrs := len(diags) > 0
 	res.diagnostics = append(res.diagnostics, diags...)
 	if merged == nil {
 		return res
 	}
 	res.file = merged
+	res.entryFile = entryFile
+	res.imports = imports
 	res.allDecls = merged.Decls
 
 	// Index declarations from all loaded modules (for completion, hover, go-to-def).
@@ -185,28 +190,35 @@ func (s *Server) analyze(uri, src string) *docAnalysis {
 		res.indexDecl(decl)
 	}
 
-	// Run typechecker only if lexing/parsing had no errors.
-	if len(res.diagnostics) == 0 {
-		func() {
-			defer func() { _ = recover() }()
-			_, checkErrs := checker.New().CheckFile(merged)
-			for _, e := range checkErrs {
-				if e.Span.File == path || e.Span.File == "" {
-					res.diagnostics = append(res.diagnostics, Diagnostic{
-						Range:    spanToRange(e.Span, 1),
-						Severity: 1,
-						Source:   "marsh",
-						Message:  e.Message,
-					})
-				}
+	// Run typechecker even if minor parse errors exist (filtering <invalid> cascade noise).
+	func() {
+		defer func() { _ = recover() }()
+		_, checkErrs := checker.New().CheckFile(merged)
+		for _, e := range checkErrs {
+			if e.Span.File != path && e.Span.File != "" {
+				continue
 			}
-		}()
+			if hasSyntaxErrs && strings.Contains(e.Message, "<invalid>") {
+				continue
+			}
+			res.diagnostics = append(res.diagnostics, Diagnostic{
+				Range:    spanToRange(e.Span, 1),
+				Severity: 1,
+				Source:   "marsh",
+				Message:  e.Message,
+			})
+		}
+	}()
+
+	// Add unused variable and unused import warnings when syntax is clean.
+	if !hasSyntaxErrs {
+		res.diagnostics = append(res.diagnostics, collectUnusedWarnings(entryFile, merged.Decls, imports, path, src)...)
 	}
 
 	return res
 }
 
-func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[string]string) (*ast.File, []Diagnostic) {
+func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[string]string) (*ast.File, *ast.File, []importInfo, []Diagnostic) {
 	absEntry, err := filepath.Abs(entryPath)
 	if err != nil {
 		absEntry = entryPath
@@ -218,6 +230,8 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 	aliases := make(map[string]map[string]string)
 	unqualified := make(map[string][]string)
 	var diags []Diagnostic
+	var entryFile *ast.File
+	var entryImports []importInfo
 
 	var visit func(absPath, displayPath string)
 	visit = func(absPath, displayPath string) {
@@ -253,6 +267,7 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 		}
 		file, parseErrs := parser.New(displayPath, tokens).ParseFile()
 		if absPath == absEntry {
+			entryFile = file
 			for _, e := range parseErrs {
 				diags = append(diags, Diagnostic{
 					Range:    spanToRange(e.Span, 1),
@@ -277,6 +292,18 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 				}
 				continue
 			}
+			if absPath == absEntry {
+				info := importInfo{
+					Span:      imp.Span,
+					Path:      strings.Join(imp.Path, "."),
+					Alias:     imp.Alias,
+					TargetURI: PathToURI(targets[0].abs),
+				}
+				for _, t := range targets {
+					info.TargetFiles = append(info.TargetFiles, t.display)
+				}
+				entryImports = append(entryImports, info)
+			}
 			for _, t := range targets {
 				if imp.Alias != "" {
 					if aliases[displayPath] == nil {
@@ -300,7 +327,7 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 		Decls:       decls,
 		Aliases:     aliases,
 		Unqualified: unqualified,
-	}, diags
+	}, entryFile, entryImports, diags
 }
 
 type modTarget struct {

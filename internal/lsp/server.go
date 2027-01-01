@@ -68,6 +68,8 @@ func (s *Server) handle(req *Request) (exit bool) {
 				},
 				"hoverProvider":              true,
 				"definitionProvider":         true,
+				"referencesProvider":         true,
+				"renameProvider":             true,
 				"documentSymbolProvider":     true,
 				"documentFormattingProvider": true,
 				"signatureHelpProvider": map[string]any{
@@ -153,6 +155,10 @@ func (s *Server) handle(req *Request) (exit bool) {
 		s.reply(req.ID, s.handleHover(req.Params))
 	case "textDocument/definition":
 		s.reply(req.ID, s.handleDefinition(req.Params))
+	case "textDocument/references":
+		s.reply(req.ID, s.handleReferences(req.Params))
+	case "textDocument/rename":
+		s.reply(req.ID, s.handleRename(req.Params))
 	case "textDocument/documentSymbol":
 		s.reply(req.ID, s.handleDocumentSymbol(req.Params))
 	case "textDocument/formatting":
@@ -347,12 +353,18 @@ func (s *Server) handleDefinition(params json.RawMessage) *Location {
 		return nil
 	}
 	src := s.docs[p.TextDocument.URI]
-	word := wordAt(src, p.Position)
-	if word == "" {
-		return nil
-	}
 	a := s.analyses[p.TextDocument.URI]
 	if a == nil {
+		return nil
+	}
+	// Go-to-definition on `use System.Console;` -> jump to target file.
+	for _, imp := range a.imports {
+		if imp.TargetURI != "" && imp.Span.Line-1 == p.Position.Line {
+			return &Location{URI: imp.TargetURI, Range: Range{}}
+		}
+	}
+	word := wordAt(src, p.Position)
+	if word == "" {
 		return nil
 	}
 	// Receiver-aware definition: `recv.member`
@@ -385,6 +397,71 @@ func (s *Server) handleDefinition(params json.RawMessage) *Location {
 		}
 	}
 	return nil
+}
+
+func (s *Server) handleReferences(params json.RawMessage) []Location {
+	var p struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position Position `json:"position"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return []Location{}
+	}
+	src := s.docs[p.TextDocument.URI]
+	word := wordAt(src, p.Position)
+	if word == "" {
+		return []Location{}
+	}
+	var out []Location
+	seen := make(map[string]bool)
+	for uri, docSrc := range s.docs {
+		seen[uri] = true
+		for _, rng := range findIdentLocations(uri, URIToPath(uri), docSrc, word) {
+			out = append(out, Location{URI: uri, Range: rng})
+		}
+	}
+	if !seen[p.TextDocument.URI] {
+		for _, rng := range findIdentLocations(p.TextDocument.URI, URIToPath(p.TextDocument.URI), src, word) {
+			out = append(out, Location{URI: p.TextDocument.URI, Range: rng})
+		}
+	}
+	return out
+}
+
+func (s *Server) handleRename(params json.RawMessage) *WorkspaceEdit {
+	var p struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position Position `json:"position"`
+		NewName  string   `json:"newName"`
+	}
+	if json.Unmarshal(params, &p) != nil || !isValidIdent(p.NewName) {
+		return nil
+	}
+	src := s.docs[p.TextDocument.URI]
+	oldName := wordAt(src, p.Position)
+	if oldName == "" {
+		return nil
+	}
+	changes := make(map[string][]TextEdit)
+	for uri, docSrc := range s.docs {
+		ranges := findIdentLocations(uri, URIToPath(uri), docSrc, oldName)
+		if len(ranges) == 0 {
+			continue
+		}
+		edits := make([]TextEdit, 0, len(ranges))
+		for _, rng := range ranges {
+			edits = append(edits, TextEdit{Range: rng, NewText: p.NewName})
+		}
+		changes[uri] = edits
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	return &WorkspaceEdit{Changes: changes}
 }
 
 func (s *Server) handleSignatureHelp(params json.RawMessage) *SignatureHelp {

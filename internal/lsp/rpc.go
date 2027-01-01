@@ -154,6 +154,11 @@ type TextEdit struct {
 	NewText string `json:"newText"`
 }
 
+// WorkspaceEdit represents edits across one or more documents for rename.
+type WorkspaceEdit struct {
+	Changes map[string][]TextEdit `json:"changes"`
+}
+
 // ParameterInformation describes one parameter of a callable signature.
 type ParameterInformation struct {
 	Label string `json:"label"`

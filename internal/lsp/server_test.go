@@ -332,3 +332,108 @@ int main() {
 		t.Errorf("expected Greet signatureHelp, got %v", sigRes)
 	}
 }
+
+func TestLSPRefactoringWarningsAndImportDef(t *testing.T) {
+	t.Setenv("MARSH_STD", "../../std")
+	var in, out bytes.Buffer
+	uri := PathToURI("/tmp/marsh_lsp_refactor.mr")
+
+	src := `use System.Console;
+use System.Math;
+
+int add(int a, int b) {
+    var unusedVar = 99;
+    return a + b;
+}
+
+int main() {
+    var total = add(1, 2);
+    Console.WriteLine(total);
+    return 0;
+}
+`
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "textDocument/didOpen",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri, "text": src},
+		},
+	})
+	// 1: go-to-definition on `use System.Console;` (line 0, char 12)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "textDocument/definition",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 0, "character": 12},
+		},
+	})
+	// 2: references on `add` (line 3, char 5)
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "textDocument/references",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 3, "character": 5},
+		},
+	})
+	// 3: rename `add` -> `sum`
+	sendMsg(t, &in, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "textDocument/rename",
+		"params": map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+			"position":     map[string]any{"line": 3, "character": 5},
+			"newName":      "sum",
+		},
+	})
+	sendMsg(t, &in, map[string]any{"jsonrpc": "2.0", "method": "exit"})
+
+	if err := NewServer(&out).Serve(&in); err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+	msgs := readAllMsgs(t, out.Bytes())
+	if len(msgs) < 4 {
+		t.Fatalf("expected 4 messages, got %d", len(msgs))
+	}
+
+	// Verify warnings for unusedVar and unused import System.Math.
+	diags := msgs[0]["params"].(map[string]any)["diagnostics"].([]any)
+	foundUnusedVar := false
+	foundUnusedImp := false
+	for _, d := range diags {
+		dm := d.(map[string]any)
+		msg := dm["message"].(string)
+		if strings.Contains(msg, "unused variable 'unusedVar'") && dm["severity"].(float64) == 2 {
+			foundUnusedVar = true
+		}
+		if strings.Contains(msg, "unused import 'System.Math'") && dm["severity"].(float64) == 2 {
+			foundUnusedImp = true
+		}
+	}
+	if !foundUnusedVar || !foundUnusedImp {
+		t.Errorf("expected unusedVar and unused System.Math warnings, got %v", diags)
+	}
+
+	// Verify go-to-def on `use System.Console;` jumps to System/Console.mr.
+	defURI := msgs[1]["result"].(map[string]any)["uri"].(string)
+	if !strings.HasSuffix(defURI, "System/Console.mr") {
+		t.Errorf("expected import definition to end with System/Console.mr, got %q", defURI)
+	}
+
+	// Verify references found both declaration and call site.
+	refs := msgs[2]["result"].([]any)
+	if len(refs) != 2 {
+		t.Errorf("expected 2 references for 'add', got %d: %v", len(refs), refs)
+	}
+
+	// Verify rename produced 2 text edits replacing 'add' with 'sum'.
+	changes := msgs[3]["result"].(map[string]any)["changes"].(map[string]any)
+	edits := changes[uri].([]any)
+	if len(edits) != 2 || edits[0].(map[string]any)["newText"] != "sum" {
+		t.Errorf("expected 2 rename edits to 'sum', got %v", edits)
+	}
+}
