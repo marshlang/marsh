@@ -63,3 +63,32 @@ int main() {
         errs
     );
 }
+
+#[test]
+fn checks_enum_match_exhaustiveness() {
+    let root = repo_root();
+    let tmp = std::env::temp_dir().join("marsh_core_match_exhaustive.mr");
+    let src = r#"
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+int main() {
+    var c = Color.Red;
+    return match c {
+        Color.Red => 1,
+        Color.Green => 2,
+    };
+}
+"#;
+    std::fs::write(&tmp, src).unwrap();
+    let loaded = load_file(&tmp, Some(&root.join("std"))).expect("load temp file");
+    let (_prog, errs) = Checker::new().check_program(&loaded);
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        errs.iter().any(|e| e.message.contains("non-exhaustive match on enum 'Color': missing Blue")),
+        "expected exhaustiveness error, got: {:?}",
+        errs
+    );
+}

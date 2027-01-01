@@ -1003,6 +1003,7 @@ impl Checker {
                         block,
                     });
                 }
+                self.check_match_exhaustiveness(&sp, &subj.ty, &ir_arms);
                 Expr {
                     span: sp,
                     ty: res_ty,
@@ -1074,6 +1075,81 @@ impl Checker {
                 }
             }
             _ => Expr { span: sp, ty: Type::Any, kind: ExprKind::Null },
+        }
+    }
+
+    fn check_match_exhaustiveness(&mut self, sp: &Span, subj_ty: &Type, arms: &[MatchArm]) {
+        let has_unguarded_wildcard = arms.iter().any(|a| a.is_wildcard && a.guard.is_none());
+        if has_unguarded_wildcard {
+            return;
+        }
+        match subj_ty {
+            Type::Enum(enum_name) => {
+                if let Some(edef) = self.prog.enums.get(enum_name) {
+                    let mut covered = std::collections::HashSet::new();
+                    for arm in arms {
+                        if arm.guard.is_some() {
+                            continue;
+                        }
+                        for p in &arm.patterns {
+                            if let ExprKind::EnumVariant { enum_name: en, variant, .. } = &p.kind {
+                                if en == enum_name {
+                                    covered.insert(variant.clone());
+                                }
+                            }
+                        }
+                    }
+                    let mut missing_pairs: Vec<(&String, &usize)> = edef
+                        .variants
+                        .iter()
+                        .filter(|(v, _)| !covered.contains(*v))
+                        .collect();
+                    missing_pairs.sort_by_key(|(_, ord)| **ord);
+                    let missing: Vec<&str> = missing_pairs.into_iter().map(|(v, _)| v.as_str()).collect();
+                    if !missing.is_empty() {
+                        self.add_error(
+                            sp,
+                            format!(
+                                "non-exhaustive match on enum '{}': missing {}",
+                                enum_name,
+                                missing.join(", ")
+                            ),
+                        );
+                    }
+                }
+            }
+            Type::Bool => {
+                let mut has_true = false;
+                let mut has_false = false;
+                for arm in arms {
+                    if arm.guard.is_some() {
+                        continue;
+                    }
+                    for p in &arm.patterns {
+                        match p.kind {
+                            ExprKind::Bool(true) => has_true = true,
+                            ExprKind::Bool(false) => has_false = true,
+                            _ => {}
+                        }
+                    }
+                }
+                let mut missing = Vec::new();
+                if !has_true {
+                    missing.push("true");
+                }
+                if !has_false {
+                    missing.push("false");
+                }
+                if !missing.is_empty() {
+                    self.add_error(
+                        sp,
+                        format!("non-exhaustive match on bool: missing {}", missing.join(", ")),
+                    );
+                }
+            }
+            _ => {
+                self.add_error(sp, "non-exhaustive match: add a wildcard '_' arm");
+            }
         }
     }
 
