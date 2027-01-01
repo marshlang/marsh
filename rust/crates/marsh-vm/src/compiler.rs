@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use marsh_core::ir::*;
 use marsh_frontend::TokenKind;
@@ -119,6 +119,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                 for p in &m.params {
                     c.add_local(&p.name);
                 }
+                collect_captured_vars_in_block(body, &mut c.cell_locals);
                 let mut fi = std::mem::replace(
                     &mut mod_.functions[fn_idx],
                     FuncInfo {
@@ -133,6 +134,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                         constants: Vec::new(),
                     },
                 );
+                c.wrap_param_cells(&mut fi, &HashSet::new());
                 c.compile_block(&mut fi, body)?;
                 c.emit_defers(&mut fi)?;
                 fi.emit(OpCode::Null, 0, 0);
@@ -152,6 +154,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
         for p in &fn_def.params {
             c.add_local(&p.name);
         }
+        collect_captured_vars_in_block(&fn_def.body, &mut c.cell_locals);
         let mut fi = std::mem::replace(
             &mut mod_.functions[fn_idx],
             FuncInfo {
@@ -166,6 +169,7 @@ pub fn compile(prog: &Program) -> Result<Module, String> {
                 constants: Vec::new(),
             },
         );
+        c.wrap_param_cells(&mut fi, &HashSet::new());
         c.compile_block(&mut fi, &fn_def.body)?;
         c.emit_defers(&mut fi)?;
         fi.emit(OpCode::Null, 0, 0);
@@ -183,6 +187,7 @@ struct FnCompiler<'a> {
     base_func_count: usize,
     extra_funcs: Vec<FuncInfo>,
     locals: HashMap<String, usize>,
+    cell_locals: HashSet<String>,
     next_local: usize,
     in_method: bool,
     tmp_id: usize,
@@ -196,10 +201,46 @@ impl<'a> FnCompiler<'a> {
             base_func_count,
             extra_funcs: Vec::new(),
             locals: HashMap::new(),
+            cell_locals: HashSet::new(),
             next_local: 0,
             in_method,
             tmp_id: 0,
             defers: Vec::new(),
+        }
+    }
+
+    fn emit_load_local(&self, fi: &mut FuncInfo, name: &str, slot: usize) {
+        if self.cell_locals.contains(name) {
+            fi.emit(OpCode::GetCell, slot, 0);
+        } else {
+            fi.emit(OpCode::LoadLocal, slot, 0);
+        }
+    }
+
+    fn emit_store_local(&self, fi: &mut FuncInfo, name: &str, slot: usize) {
+        if self.cell_locals.contains(name) {
+            fi.emit(OpCode::SetCell, slot, 0);
+        } else {
+            fi.emit(OpCode::StoreLocal, slot, 0);
+        }
+    }
+
+    fn emit_init_local(&self, fi: &mut FuncInfo, name: &str, slot: usize) {
+        if self.cell_locals.contains(name) {
+            fi.emit(OpCode::NewCell, 0, 0);
+        }
+        fi.emit(OpCode::StoreLocal, slot, 0);
+    }
+
+    fn wrap_param_cells(&self, fi: &mut FuncInfo, already_cells: &HashSet<String>) {
+        let mut names: Vec<(&String, &usize)> = self.locals.iter().collect();
+        names.sort_by_key(|(_, &slot)| slot);
+        for (name, &slot) in names {
+            if self.cell_locals.contains(name) && !already_cells.contains(name) {
+                fi.emit(OpCode::LoadLocal, slot, 0);
+                fi.emit(OpCode::NewCell, 0, 0);
+                fi.emit(OpCode::StoreLocal, slot, 0);
+            }
         }
     }
 
@@ -251,7 +292,7 @@ impl<'a> FnCompiler<'a> {
                         fi.emit(OpCode::Const, ic, 0);
                         fi.emit(OpCode::GetIndex, 0, 0);
                         let slot = self.add_local(n);
-                        fi.emit(OpCode::StoreLocal, slot, 0);
+                        self.emit_init_local(fi, n, slot);
                     }
                     return Ok(());
                 }
@@ -261,7 +302,7 @@ impl<'a> FnCompiler<'a> {
                     fi.emit(OpCode::Null, 0, 0);
                 }
                 let slot = self.add_local(name);
-                fi.emit(OpCode::StoreLocal, slot, 0);
+                self.emit_init_local(fi, name, slot);
                 Ok(())
             }
             Stmt::Assign { target, op, value } => {
@@ -445,7 +486,9 @@ impl<'a> FnCompiler<'a> {
             ExprKind::VarRef(name) => {
                 self.compile_expr(fi, value)?;
                 if let Some(&slot) = self.locals.get(name) {
-                    fi.emit(OpCode::StoreLocal, slot, 0);
+                    self.emit_store_local(fi, name, slot);
+                } else {
+                    fi.emit(OpCode::Pop, 0, 0);
                 }
                 Ok(())
             }
@@ -482,7 +525,9 @@ impl<'a> FnCompiler<'a> {
             ExprKind::VarRef(name) => {
                 fi.emit(OpCode::LoadLocal, slot, 0);
                 if let Some(&dst) = self.locals.get(name) {
-                    fi.emit(OpCode::StoreLocal, dst, 0);
+                    self.emit_store_local(fi, name, dst);
+                } else {
+                    fi.emit(OpCode::Pop, 0, 0);
                 }
                 Ok(())
             }
@@ -533,7 +578,7 @@ impl<'a> FnCompiler<'a> {
             }
             ExprKind::VarRef(name) => {
                 if let Some(&slot) = self.locals.get(name) {
-                    fi.emit(OpCode::LoadLocal, slot, 0);
+                    self.emit_load_local(fi, name, slot);
                 } else {
                     fi.emit(OpCode::Null, 0, 0);
                 }
@@ -821,13 +866,37 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
             }
-            ExprKind::Lambda { params, captures, expr, body } => {
+            ExprKind::Lambda { params, expr, body, .. } => {
+                let mut bound = HashSet::new();
+                for p in params {
+                    bound.insert(p.name.clone());
+                }
+                let mut free = HashSet::new();
+                if let Some(ref e) = expr {
+                    collect_free_vars_expr(e, &mut bound, &mut free);
+                } else if let Some(ref b) = body {
+                    collect_free_vars_block(b, &mut bound, &mut free);
+                }
+                let mut cap_names: Vec<String> = free
+                    .into_iter()
+                    .filter(|n| self.locals.contains_key(n))
+                    .collect();
+                cap_names.sort();
+
                 let mut lc = FnCompiler::new(self.func_index, self.base_func_count + self.extra_funcs.len() + 1, false);
                 for p in params {
                     lc.add_local(&p.name);
                 }
-                for cap in captures {
+                let mut already_cells = HashSet::new();
+                for cap in &cap_names {
                     lc.add_local(cap);
+                    lc.cell_locals.insert(cap.clone());
+                    already_cells.insert(cap.clone());
+                }
+                if let Some(ref e) = expr {
+                    collect_captured_vars_in_expr(e, &mut lc.cell_locals);
+                } else if let Some(ref b) = body {
+                    collect_captured_vars_in_block(b, &mut lc.cell_locals);
                 }
                 let mut lfi = FuncInfo {
                     name: format!("<lambda_{}>", self.extra_funcs.len()),
@@ -840,6 +909,7 @@ impl<'a> FnCompiler<'a> {
                     code: Vec::new(),
                     constants: Vec::new(),
                 };
+                lc.wrap_param_cells(&mut lfi, &already_cells);
                 if let Some(ref e) = expr {
                     lc.compile_expr(&mut lfi, e)?;
                     lfi.emit(OpCode::Return, 0, 0);
@@ -856,14 +926,14 @@ impl<'a> FnCompiler<'a> {
                 let fn_idx = self.base_func_count + self.extra_funcs.len();
                 self.extra_funcs.push(lfi);
                 self.extra_funcs.extend(lc.extra_funcs);
-                for cap in captures {
+                for cap in &cap_names {
                     if let Some(&slot) = self.locals.get(cap) {
                         fi.emit(OpCode::LoadLocal, slot, 0);
                     } else {
                         fi.emit(OpCode::Null, 0, 0);
                     }
                 }
-                fi.emit(OpCode::MakeClosure, fn_idx, captures.len());
+                fi.emit(OpCode::MakeClosure, fn_idx, cap_names.len());
             }
             ExprKind::Spawn { expr, body, .. } => {
                 // Capture all currently-in-scope local variables so spawn blocks work like closures.
@@ -906,7 +976,7 @@ impl<'a> FnCompiler<'a> {
                 self.extra_funcs.extend(sc.extra_funcs);
                 for cap in &cap_names {
                     let slot = self.locals[cap];
-                    fi.emit(OpCode::LoadLocal, slot, 0);
+                    self.emit_load_local(fi, cap, slot);
                 }
                 fi.emit(OpCode::Spawn, fn_idx, cap_names.len());
             }
@@ -921,7 +991,7 @@ impl<'a> FnCompiler<'a> {
                     let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
                     fi.emit(OpCode::LoadLocal, tmp, 0);
                     let bslot = self.add_local(b);
-                    fi.emit(OpCode::StoreLocal, bslot, 0);
+                    self.emit_init_local(fi, b, bslot);
                     fi.emit(OpCode::True, 0, 0);
                     let je = fi.emit(OpCode::Jump, 0, 0);
                     fi.patch(jf, fi.code.len());
@@ -947,7 +1017,7 @@ impl<'a> FnCompiler<'a> {
                         fi.emit(OpCode::LoadLocal, tmp, 0);
                         fi.emit(OpCode::UnwrapErr, 0, 0);
                         let es = self.add_local(en);
-                        fi.emit(OpCode::StoreLocal, es, 0);
+                        self.emit_init_local(fi, en, es);
                     }
                     self.compile_block(fi, h)?;
                     fi.emit(OpCode::Null, 0, 0);
@@ -961,5 +1031,387 @@ impl<'a> FnCompiler<'a> {
             }
         }
         Ok(())
+    }
+}
+
+fn collect_free_vars_block(block: &Block, bound: &mut HashSet<String>, free: &mut HashSet<String>) {
+    let mut local_bound = bound.clone();
+    for st in &block.stmts {
+        collect_free_vars_stmt(st, &mut local_bound, free);
+    }
+}
+
+fn collect_free_vars_stmt(st: &Stmt, bound: &mut HashSet<String>, free: &mut HashSet<String>) {
+    match st {
+        Stmt::Block(b) => collect_free_vars_block(b, bound, free),
+        Stmt::VarDecl { name, names, init, .. } => {
+            if let Some(ref e) = init {
+                collect_free_vars_expr(e, bound, free);
+            }
+            if !names.is_empty() {
+                for n in names {
+                    bound.insert(n.clone());
+                }
+            } else {
+                bound.insert(name.clone());
+            }
+        }
+        Stmt::Assign { target, value, .. } => {
+            collect_free_vars_expr(target, bound, free);
+            collect_free_vars_expr(value, bound, free);
+        }
+        Stmt::Expr(e) => collect_free_vars_expr(e, bound, free),
+        Stmt::If { cond, then_block, else_stmt } => {
+            collect_free_vars_expr(cond, bound, free);
+            collect_free_vars_block(then_block, bound, free);
+            if let Some(ref es) = else_stmt {
+                collect_free_vars_stmt(es, bound, free);
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_free_vars_expr(cond, bound, free);
+            collect_free_vars_block(body, bound, free);
+        }
+        Stmt::For { init, cond, post, body } => {
+            let mut fbound = bound.clone();
+            if let Some(ref i) = init {
+                collect_free_vars_stmt(i, &mut fbound, free);
+            }
+            if let Some(ref c) = cond {
+                collect_free_vars_expr(c, &mut fbound, free);
+            }
+            if let Some(ref p) = post {
+                collect_free_vars_stmt(p, &mut fbound, free);
+            }
+            collect_free_vars_block(body, &mut fbound, free);
+        }
+        Stmt::ForEach { name, iterable, range_start, range_end, body, .. } => {
+            if let Some(ref it) = iterable {
+                collect_free_vars_expr(it, bound, free);
+            }
+            if let Some(ref rs) = range_start {
+                collect_free_vars_expr(rs, bound, free);
+            }
+            if let Some(ref re) = range_end {
+                collect_free_vars_expr(re, bound, free);
+            }
+            let mut fbound = bound.clone();
+            fbound.insert(name.clone());
+            collect_free_vars_block(body, &mut fbound, free);
+        }
+        Stmt::Return(Some(e)) | Stmt::Fail(e) => collect_free_vars_expr(e, bound, free),
+        Stmt::Defer(inner) => collect_free_vars_stmt(inner, bound, free),
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+fn collect_free_vars_expr(ex: &Expr, bound: &mut HashSet<String>, free: &mut HashSet<String>) {
+    match &ex.kind {
+        ExprKind::VarRef(name) => {
+            if !bound.contains(name) {
+                free.insert(name.clone());
+            }
+        }
+        ExprKind::FieldRef { object: Some(o), .. } => collect_free_vars_expr(o, bound, free),
+        ExprKind::Index { object, index } => {
+            collect_free_vars_expr(object, bound, free);
+            collect_free_vars_expr(index, bound, free);
+        }
+        ExprKind::Slice { object, start, end } => {
+            collect_free_vars_expr(object, bound, free);
+            if let Some(ref s) = start {
+                collect_free_vars_expr(s, bound, free);
+            }
+            if let Some(ref e) = end {
+                collect_free_vars_expr(e, bound, free);
+            }
+        }
+        ExprKind::Unary { expr, .. } => collect_free_vars_expr(expr, bound, free),
+        ExprKind::IncDec { target, .. } => collect_free_vars_expr(target, bound, free),
+        ExprKind::Binary { left, right, .. } => {
+            collect_free_vars_expr(left, bound, free);
+            collect_free_vars_expr(right, bound, free);
+        }
+        ExprKind::Ternary { cond, then_expr, else_expr } => {
+            collect_free_vars_expr(cond, bound, free);
+            collect_free_vars_expr(then_expr, bound, free);
+            collect_free_vars_expr(else_expr, bound, free);
+        }
+        ExprKind::InterpString(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    collect_free_vars_expr(e, bound, free);
+                }
+            }
+        }
+        ExprKind::List(elems) | ExprKind::Tuple(elems) => {
+            for e in elems {
+                collect_free_vars_expr(e, bound, free);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_free_vars_expr(k, bound, free);
+                collect_free_vars_expr(v, bound, free);
+            }
+        }
+        ExprKind::New { args, .. } => {
+            for a in args {
+                collect_free_vars_expr(a, bound, free);
+            }
+        }
+        ExprKind::Call { callee, receiver, args, .. } => {
+            if let Some(ref c) = callee {
+                collect_free_vars_expr(c, bound, free);
+            }
+            if let Some(ref r) = receiver {
+                collect_free_vars_expr(r, bound, free);
+            }
+            for a in args {
+                collect_free_vars_expr(a, bound, free);
+            }
+        }
+        ExprKind::Match { subject, arms } => {
+            collect_free_vars_expr(subject, bound, free);
+            for arm in arms {
+                for p in &arm.patterns {
+                    collect_free_vars_expr(p, bound, free);
+                }
+                if let Some(ref g) = arm.guard {
+                    collect_free_vars_expr(g, bound, free);
+                }
+                if let Some(ref e) = arm.expr {
+                    collect_free_vars_expr(e, bound, free);
+                }
+                if let Some(ref b) = arm.block {
+                    collect_free_vars_block(b, bound, free);
+                }
+            }
+        }
+        ExprKind::Lambda { params, expr, body, .. } => {
+            let mut lbound = bound.clone();
+            for p in params {
+                lbound.insert(p.name.clone());
+            }
+            if let Some(ref e) = expr {
+                collect_free_vars_expr(e, &mut lbound, free);
+            } else if let Some(ref b) = body {
+                collect_free_vars_block(b, &mut lbound, free);
+            }
+        }
+        ExprKind::Spawn { expr, body, .. } => {
+            if let Some(ref e) = expr {
+                collect_free_vars_expr(e, bound, free);
+            } else if let Some(ref b) = body {
+                collect_free_vars_block(b, bound, free);
+            }
+        }
+        ExprKind::IsCheck { expr, bind, .. } => {
+            collect_free_vars_expr(expr, bound, free);
+            if let Some(ref b) = bind {
+                bound.insert(b.clone());
+            }
+        }
+        ExprKind::Propagate(inner) => collect_free_vars_expr(inner, bound, free),
+        ExprKind::Or { expr, fallback, err_name, handler } => {
+            collect_free_vars_expr(expr, bound, free);
+            if let Some(ref fb) = fallback {
+                collect_free_vars_expr(fb, bound, free);
+            }
+            if let Some(ref h) = handler {
+                let mut hbound = bound.clone();
+                if let Some(ref en) = err_name {
+                    hbound.insert(en.clone());
+                }
+                collect_free_vars_block(h, &mut hbound, free);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::String(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Null
+        | ExprKind::This
+        | ExprKind::FieldRef { object: None, .. }
+        | ExprKind::StaticFieldRef { .. }
+        | ExprKind::EnumVariant { .. } => {}
+    }
+}
+
+fn collect_captured_vars_in_block(block: &Block, out: &mut HashSet<String>) {
+    for st in &block.stmts {
+        collect_captured_vars_in_stmt(st, out);
+    }
+}
+
+fn collect_captured_vars_in_stmt(st: &Stmt, out: &mut HashSet<String>) {
+    match st {
+        Stmt::Block(b) => collect_captured_vars_in_block(b, out),
+        Stmt::VarDecl { init: Some(e), .. } | Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::Fail(e) => {
+            collect_captured_vars_in_expr(e, out);
+        }
+        Stmt::Assign { target, value, .. } => {
+            collect_captured_vars_in_expr(target, out);
+            collect_captured_vars_in_expr(value, out);
+        }
+        Stmt::If { cond, then_block, else_stmt } => {
+            collect_captured_vars_in_expr(cond, out);
+            collect_captured_vars_in_block(then_block, out);
+            if let Some(ref es) = else_stmt {
+                collect_captured_vars_in_stmt(es, out);
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_captured_vars_in_expr(cond, out);
+            collect_captured_vars_in_block(body, out);
+        }
+        Stmt::For { init, cond, post, body } => {
+            if let Some(ref i) = init {
+                collect_captured_vars_in_stmt(i, out);
+            }
+            if let Some(ref c) = cond {
+                collect_captured_vars_in_expr(c, out);
+            }
+            if let Some(ref p) = post {
+                collect_captured_vars_in_stmt(p, out);
+            }
+            collect_captured_vars_in_block(body, out);
+        }
+        Stmt::ForEach { iterable, range_start, range_end, body, .. } => {
+            if let Some(ref it) = iterable {
+                collect_captured_vars_in_expr(it, out);
+            }
+            if let Some(ref rs) = range_start {
+                collect_captured_vars_in_expr(rs, out);
+            }
+            if let Some(ref re) = range_end {
+                collect_captured_vars_in_expr(re, out);
+            }
+            collect_captured_vars_in_block(body, out);
+        }
+        Stmt::Defer(inner) => collect_captured_vars_in_stmt(inner, out),
+        Stmt::VarDecl { init: None, .. } | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+fn collect_captured_vars_in_expr(ex: &Expr, out: &mut HashSet<String>) {
+    match &ex.kind {
+        ExprKind::Lambda { params, expr, body, .. } => {
+            let mut bound = HashSet::new();
+            for p in params {
+                bound.insert(p.name.clone());
+            }
+            if let Some(ref e) = expr {
+                collect_free_vars_expr(e, &mut bound, out);
+            } else if let Some(ref b) = body {
+                collect_free_vars_block(b, &mut bound, out);
+            }
+        }
+        ExprKind::FieldRef { object: Some(o), .. }
+        | ExprKind::Unary { expr: o, .. }
+        | ExprKind::IncDec { target: o, .. }
+        | ExprKind::Propagate(o)
+        | ExprKind::IsCheck { expr: o, .. } => collect_captured_vars_in_expr(o, out),
+        ExprKind::Index { object, index } => {
+            collect_captured_vars_in_expr(object, out);
+            collect_captured_vars_in_expr(index, out);
+        }
+        ExprKind::Slice { object, start, end } => {
+            collect_captured_vars_in_expr(object, out);
+            if let Some(ref s) = start {
+                collect_captured_vars_in_expr(s, out);
+            }
+            if let Some(ref e) = end {
+                collect_captured_vars_in_expr(e, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_captured_vars_in_expr(left, out);
+            collect_captured_vars_in_expr(right, out);
+        }
+        ExprKind::Ternary { cond, then_expr, else_expr } => {
+            collect_captured_vars_in_expr(cond, out);
+            collect_captured_vars_in_expr(then_expr, out);
+            collect_captured_vars_in_expr(else_expr, out);
+        }
+        ExprKind::InterpString(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    collect_captured_vars_in_expr(e, out);
+                }
+            }
+        }
+        ExprKind::List(elems) | ExprKind::Tuple(elems) => {
+            for e in elems {
+                collect_captured_vars_in_expr(e, out);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_captured_vars_in_expr(k, out);
+                collect_captured_vars_in_expr(v, out);
+            }
+        }
+        ExprKind::New { args, .. } => {
+            for a in args {
+                collect_captured_vars_in_expr(a, out);
+            }
+        }
+        ExprKind::Call { callee, receiver, args, .. } => {
+            if let Some(ref c) = callee {
+                collect_captured_vars_in_expr(c, out);
+            }
+            if let Some(ref r) = receiver {
+                collect_captured_vars_in_expr(r, out);
+            }
+            for a in args {
+                collect_captured_vars_in_expr(a, out);
+            }
+        }
+        ExprKind::Match { subject, arms } => {
+            collect_captured_vars_in_expr(subject, out);
+            for arm in arms {
+                for p in &arm.patterns {
+                    collect_captured_vars_in_expr(p, out);
+                }
+                if let Some(ref g) = arm.guard {
+                    collect_captured_vars_in_expr(g, out);
+                }
+                if let Some(ref e) = arm.expr {
+                    collect_captured_vars_in_expr(e, out);
+                }
+                if let Some(ref b) = arm.block {
+                    collect_captured_vars_in_block(b, out);
+                }
+            }
+        }
+        ExprKind::Spawn { expr, body, .. } => {
+            if let Some(ref e) = expr {
+                collect_captured_vars_in_expr(e, out);
+            } else if let Some(ref b) = body {
+                collect_captured_vars_in_block(b, out);
+            }
+        }
+        ExprKind::Or { expr, fallback, handler, .. } => {
+            collect_captured_vars_in_expr(expr, out);
+            if let Some(ref fb) = fallback {
+                collect_captured_vars_in_expr(fb, out);
+            }
+            if let Some(ref h) = handler {
+                collect_captured_vars_in_block(h, out);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::String(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Null
+        | ExprKind::This
+        | ExprKind::VarRef(_)
+        | ExprKind::FieldRef { object: None, .. }
+        | ExprKind::StaticFieldRef { .. }
+        | ExprKind::EnumVariant { .. } => {}
     }
 }

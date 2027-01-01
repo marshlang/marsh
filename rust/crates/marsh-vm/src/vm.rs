@@ -98,6 +98,29 @@ impl Vm {
                     let v = self.pop()?;
                     self.frames.last_mut().unwrap().locals[inst.a] = v;
                 }
+                OpCode::NewCell => {
+                    let v = self.pop()?;
+                    self.stack.push(Value::Cell(Arc::new(Mutex::new(v))));
+                }
+                OpCode::GetCell => {
+                    let v = match &self.frames.last().unwrap().locals[inst.a] {
+                        Value::Cell(c) => c.lock().unwrap().clone(),
+                        other => other.clone(),
+                    };
+                    self.stack.push(v);
+                }
+                OpCode::SetCell => {
+                    let v = self.pop()?;
+                    let frame = self.frames.last_mut().unwrap();
+                    match &frame.locals[inst.a] {
+                        Value::Cell(c) => {
+                            *c.lock().unwrap() = v;
+                        }
+                        _ => {
+                            frame.locals[inst.a] = v;
+                        }
+                    }
+                }
                 OpCode::NewObj => {
                     let cls_name = match &self.mod_.functions[fn_idx].constants[inst.a] {
                         Value::Str(s) => s.clone(),

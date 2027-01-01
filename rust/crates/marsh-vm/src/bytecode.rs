@@ -12,6 +12,9 @@ pub enum OpCode {
     Dup,
     LoadLocal,
     StoreLocal,
+    NewCell,
+    GetCell,
+    SetCell,
     NewObj,
     GetField,
     SetField,
@@ -187,6 +190,7 @@ pub enum Value {
     },
     Task(Arc<TaskState>),
     Chan(Arc<ChanState>),
+    Cell(Arc<Mutex<Value>>),
 }
 
 impl Value {
@@ -271,6 +275,7 @@ impl fmt::Display for Value {
             Value::Closure { fn_idx, .. } => write!(f, "<closure #{}>", fn_idx),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Chan(_) => write!(f, "<Chan>"),
+            Value::Cell(c) => write!(f, "{}", c.lock().unwrap()),
         }
     }
 }

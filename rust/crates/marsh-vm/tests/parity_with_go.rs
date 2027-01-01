@@ -56,6 +56,15 @@ fn task_manager_matches_go_vm_byte_for_byte() {
 }
 
 #[test]
+fn notes_app_matches_go_vm_byte_for_byte() {
+    let (rust_code, rust_out, rust_err) = run_rust_vm("examples/notes_app.mr");
+    let (go_code, go_out, go_err) = run_go_vm("examples/notes_app.mr");
+    assert_eq!(rust_code as i32, go_code);
+    assert_eq!(rust_out, go_out);
+    assert_eq!(rust_err, go_err);
+}
+
+#[test]
 fn spawn_and_chan_matches_go_vm_byte_for_byte() {
     let tmp = std::env::temp_dir().join("marsh_rust_spawn_parity.mr");
     let src = r#"
