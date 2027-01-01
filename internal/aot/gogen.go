@@ -94,6 +94,11 @@ func (g *GoGenerator) goType(t *ir.Type) string {
 	case ir.TypeString:
 		return "string"
 	case ir.TypeEnum, ir.TypeErrorEnum:
+		if t.Name != "" {
+			if _, ok := g.prog.Enums[t.Name]; ok {
+				return goIdent(t.Name)
+			}
+		}
 		return "int64"
 	case ir.TypeClass:
 		return "*" + goIdent(t.Name)
@@ -139,6 +144,17 @@ func (g *GoGenerator) goTypeOrAny(t *ir.Type) string {
 func (g *GoGenerator) generate() (string, error) {
 	g.out.WriteString(goRuntimeHeader)
 	g.out.WriteByte('\n')
+
+	// Emit named enum types with String() so formatting matches the VM byte-for-byte.
+	for _, en := range g.prog.Enums {
+		ename := goIdent(en.Name)
+		fmt.Fprintf(g.out, "type %s int64\n", ename)
+		fmt.Fprintf(g.out, "func (e %s) String() string {\n\tswitch e {\n", ename)
+		for i, v := range en.Order {
+			fmt.Fprintf(g.out, "\tcase %d:\n\t\treturn %s\n", i, strconv.Quote(en.Name+"."+v))
+		}
+		fmt.Fprintf(g.out, "\t}\n\treturn fmt.Sprintf(%s, e)\n}\n\n", strconv.Quote(en.Name+"(%d)"))
+	}
 
 	// Emit class structs and static fields.
 	for _, cls := range g.prog.ClassOrder {
@@ -203,6 +219,29 @@ func (g *GoGenerator) generate() (string, error) {
 
 	if !hasMain {
 		return "", fmt.Errorf("aot error: missing 'main' function")
+	}
+
+	// Emit static field initializers in func init().
+	var staticInits []string
+	for _, cls := range g.prog.ClassOrder {
+		cname := goIdent(cls.Name)
+		for _, f := range cls.Fields {
+			if !f.IsStatic || f.Init == nil {
+				continue
+			}
+			val, err := g.emitExpr(f.Init)
+			if err != nil {
+				return "", err
+			}
+			staticInits = append(staticInits, fmt.Sprintf("\t%s__%s = %s", cname, goIdent(f.Name), val))
+		}
+	}
+	if len(staticInits) > 0 {
+		g.out.WriteString("func init() {\n")
+		for _, line := range staticInits {
+			g.out.WriteString(line + "\n")
+		}
+		g.out.WriteString("}\n\n")
 	}
 
 	g.out.WriteString("func main() {\n\tos.Exit(int(m_main()))\n}\n")
@@ -479,7 +518,7 @@ func (g *GoGenerator) emitStmt(st ir.Stmt) error {
 		if err != nil {
 			return err
 		}
-		g.writeLine("return %s{isErr: true, err: int64(%s)}", g.goType(g.curRetType), val)
+		g.writeLine("return %s{isErr: true, err: %s}", g.goType(g.curRetType), val)
 		return nil
 
 	case *ir.Break:
@@ -520,6 +559,9 @@ func (g *GoGenerator) emitExpr(ex ir.Expr) (string, error) {
 	case *ir.VarRef:
 		return goIdent(e.Name), nil
 	case *ir.EnumVariant:
+		if _, ok := g.prog.Enums[e.EnumName]; ok {
+			return fmt.Sprintf("%s(%d)", goIdent(e.EnumName), e.Ordinal), nil
+		}
 		return fmt.Sprintf("int64(%d)", e.Ordinal), nil
 	case *ir.FieldRef:
 		objStr := "self"
@@ -1108,7 +1150,15 @@ func (g *GoGenerator) emitOr(e *ir.Or) (string, error) {
 		g.writeLine("if %s.isErr {", tmp)
 		g.indent++
 		if e.ErrName != "" {
-			g.writeLine("%s := %s.err", goIdent(e.ErrName), tmp)
+			errType := "any"
+			if e.Expr.ExprType() != nil && e.Expr.ExprType().Err != nil {
+				errType = g.goTypeOrAny(e.Expr.ExprType().Err)
+			}
+			if errType != "any" {
+				g.writeLine("%s := marshAsErr[%s](%s.err)", goIdent(e.ErrName), errType, tmp)
+			} else {
+				g.writeLine("%s := %s.err", goIdent(e.ErrName), tmp)
+			}
 			g.writeLine("_ = %s", goIdent(e.ErrName))
 		}
 		if err := g.emitBlock(e.Handler); err != nil {
@@ -1166,8 +1216,19 @@ var (
 
 type marshRes[T any] struct {
 	isErr bool
-	err   int64
+	err   any
 	val   T
+}
+
+func marshAsErr[T ~int64](v any) T {
+	if t, ok := v.(T); ok {
+		return t
+	}
+	if n, ok := v.(int64); ok {
+		return T(n)
+	}
+	var z T
+	return z
 }
 
 type marshTask[T any] struct {
