@@ -1402,18 +1402,32 @@ impl Checker {
                 Type::Nullable(inner) if *safe => (**inner).clone(),
                 other => other.clone(),
             };
-            // Try extension method (e.g. `notes.Where(n => n.Done)`).
-            let ext_opt = crate::generics::find_extension_func(&self.func_asts, name)
-                .cloned()
-                .or_else(|| {
-                    self.generic_funcs.get(name).and_then(|f| {
-                        if f.params.first().map(|p| p.is_this).unwrap_or(false) {
-                            Some(f.clone())
-                        } else {
-                            None
-                        }
+            // Try extension method only when the receiver is NOT a class/interface defining that method.
+            let has_own_method = match &obj_ty {
+                Type::Class(cn) => self.lookup_method(cn, name).is_some(),
+                Type::Interface(iname) => self
+                    .prog
+                    .interfaces
+                    .get(iname)
+                    .map(|i| i.methods.contains_key(name))
+                    .unwrap_or(false),
+                _ => false,
+            };
+            let ext_opt = if has_own_method {
+                None
+            } else {
+                crate::generics::find_extension_func(&self.func_asts, name)
+                    .cloned()
+                    .or_else(|| {
+                        self.generic_funcs.get(name).and_then(|f| {
+                            if f.params.first().map(|p| p.is_this).unwrap_or(false) {
+                                Some(f.clone())
+                            } else {
+                                None
+                            }
+                        })
                     })
-                });
+            };
             if let Some(ext) = ext_opt {
                 let mut ext_args = Vec::with_capacity(args.len() + 1);
                 ext_args.push(ast::CallArg {

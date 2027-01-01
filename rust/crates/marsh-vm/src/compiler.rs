@@ -910,6 +910,25 @@ impl<'a> FnCompiler<'a> {
                 }
                 fi.emit(OpCode::Spawn, fn_idx, cap_names.len());
             }
+            ExprKind::IsCheck { expr, type_name, bind } => {
+                self.compile_expr(fi, expr)?;
+                let tmp = self.fresh_temp();
+                fi.emit(OpCode::StoreLocal, tmp, 0);
+                fi.emit(OpCode::LoadLocal, tmp, 0);
+                let tc = fi.add_const(Value::Str(type_name.clone()));
+                fi.emit(OpCode::IsType, tc, 0);
+                if let Some(b) = bind {
+                    let jf = fi.emit(OpCode::JumpIfFalse, 0, 0);
+                    fi.emit(OpCode::LoadLocal, tmp, 0);
+                    let bslot = self.add_local(b);
+                    fi.emit(OpCode::StoreLocal, bslot, 0);
+                    fi.emit(OpCode::True, 0, 0);
+                    let je = fi.emit(OpCode::Jump, 0, 0);
+                    fi.patch(jf, fi.code.len());
+                    fi.emit(OpCode::False, 0, 0);
+                    fi.patch(je, fi.code.len());
+                }
+            }
             ExprKind::Propagate(inner) => {
                 self.compile_expr(fi, inner)?;
                 fi.emit(OpCode::Propagate, 0, 0);
@@ -939,9 +958,6 @@ impl<'a> FnCompiler<'a> {
                 fi.patch(jf, fi.code.len());
                 fi.emit(OpCode::LoadLocal, tmp, 0);
                 fi.patch(je, fi.code.len());
-            }
-            _ => {
-                fi.emit(OpCode::Null, 0, 0);
             }
         }
         Ok(())

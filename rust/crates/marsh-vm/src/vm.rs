@@ -589,6 +589,25 @@ impl Vm {
                     });
                     self.stack.push(Value::Task(task));
                 }
+                OpCode::IsType => {
+                    let type_name = match &self.mod_.functions[fn_idx].constants[inst.a] {
+                        Value::Str(s) => s.clone(),
+                        _ => return Err("invalid type name constant".to_string()),
+                    };
+                    let val = self.pop()?;
+                    let matched = match val {
+                        Value::Object(o) => o.lock().unwrap().class_name == type_name,
+                        Value::Int(_) => type_name == "int",
+                        Value::Float(_) => type_name == "float",
+                        Value::Bool(_) => type_name == "bool",
+                        Value::Char(_) => type_name == "char",
+                        Value::Str(_) => type_name == "string",
+                        Value::List(_) => type_name == "List",
+                        Value::Map(_) => type_name == "Map",
+                        _ => false,
+                    };
+                    self.stack.push(Value::Bool(matched));
+                }
                 OpCode::Return => {
                     let ret = self.pop().unwrap_or(Value::Null);
                     self.frames.pop();

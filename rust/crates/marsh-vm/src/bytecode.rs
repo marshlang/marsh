@@ -50,6 +50,7 @@ pub enum OpCode {
     CallIndirect,
     Spawn,
     NewChan,
+    IsType,
     Return,
     Propagate,
 }
