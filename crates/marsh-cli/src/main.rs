@@ -15,7 +15,7 @@ Marsh - lightweight object-oriented programming language (Rust toolchain)
 Usage:
   marsh new <name>               Create a new Marsh project with marsh.toml
   marsh run <file.mr|file.mrb>   Run a Marsh source or compiled .mrb file
-  marsh build [file.mr] [flags]  Compile to .mrb bytecode (-o <out>, --contained)
+  marsh build [file.mr] [flags]  Compile to .mrb, --contained, or --native (-o <out>)
   marsh check <file.mr>          Parse and typecheck a Marsh file
   marsh test [file|dir] [flags]  Run @test functions (--filter, -v, --fail-fast)
   marsh fmt [-w] <file.mr>       Format a Marsh source file
@@ -405,10 +405,12 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let mut path: Option<String> = None;
     let mut out_path: Option<String> = None;
     let mut contained = false;
+    let mut native = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--contained" => contained = true,
+            "--native" => native = true,
             "-o" => {
                 if i + 1 < args.len() {
                     i += 1;
@@ -454,7 +456,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         Some(o) => PathBuf::from(o),
         None => {
             let mut base = entry_path.clone();
-            if contained {
+            if contained || native {
                 base.set_extension("");
             } else {
                 base.set_extension("mrb");
@@ -470,6 +472,25 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                eprintln!("error: cannot create directory '{}': {}", parent.display(), e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    if native {
+        if let Err(e) = marsh_cranelift::build_executable(&prog, &out) {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+        println!("built native: {}", out.display());
+        return ExitCode::SUCCESS;
+    }
+
     let mod_ = match compile(&prog) {
         Ok(m) => m,
         Err(e) => {
@@ -484,15 +505,6 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-
-    if let Some(parent) = out.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                eprintln!("error: cannot create directory '{}': {}", parent.display(), e);
-                return ExitCode::from(1);
-            }
-        }
-    }
 
     if contained {
         let exe = match std::env::current_exe() {

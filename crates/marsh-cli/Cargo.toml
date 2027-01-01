@@ -11,3 +11,4 @@ path = "src/main.rs"
 marsh-frontend = { path = "../marsh-frontend" }
 marsh-core = { path = "../marsh-core" }
 marsh-vm = { path = "../marsh-vm" }
+marsh-cranelift = { path = "../marsh-cranelift" }

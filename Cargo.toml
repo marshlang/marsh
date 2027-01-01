@@ -5,6 +5,7 @@ members = [
     "crates/marsh-core",
     "crates/marsh-gc",
     "crates/marsh-vm",
+    "crates/marsh-cranelift",
     "crates/marsh-cli",
     "crates/marsh-lsp",
 ]
