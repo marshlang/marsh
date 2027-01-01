@@ -71,14 +71,6 @@ var builtinTypeSet = func() map[string]bool {
 	return m
 }()
 
-var builtinFuncSet = func() map[string]bool {
-	m := make(map[string]bool, len(builtinFuncs))
-	for _, f := range builtinFuncs {
-		m[f.label] = true
-	}
-	return m
-}()
-
 type rawSemToken struct {
 	line      int
 	col       int
@@ -257,9 +249,6 @@ func classifyIdent(name string, prev token.Type, prevLit string, next token.Type
 				return semFunction, 0
 			}
 		}
-	}
-	if builtinFuncSet[name] && next == token.LPAREN {
-		return semFunction, modDefaultLibrary
 	}
 	if next == token.LPAREN {
 		return semFunction, 0

@@ -67,6 +67,10 @@ func (a *docAnalysis) declURI(file string) string {
 }
 
 var stdModules = []string{
+	"std.io",
+	"std.fs",
+	"std.env",
+	"std.conv",
 	"std.math",
 	"std.string",
 	"std.path",
@@ -75,15 +79,9 @@ var stdModules = []string{
 	"std.testing",
 }
 
-type builtinDoc struct {
-	label  string
-	detail string
-	kind   int
-}
-
 var marshKeywords = []string{
 	"pub", "priv", "prot", "class", "record", "interface", "enum",
-	"static", "abstract", "virtual", "override", "new", "var",
+	"static", "extern", "abstract", "virtual", "override", "new", "var",
 	"if", "else", "while", "for", "foreach", "in", "match", "when",
 	"return", "fail", "defer", "spawn", "or", "use", "as",
 	"true", "false", "null", "this", "base", "is", "break", "continue",
@@ -91,34 +89,7 @@ var marshKeywords = []string{
 
 var marshTypes = []string{
 	"int", "float", "bool", "char", "string", "void", "any",
-	"List", "Map", "Func", "Task", "Chan", "IoError", "ParseError",
-}
-
-var builtinFuncs = []builtinDoc{
-	{"print", "void print(any value)", CompFunction},
-	{"println", "void println(any value)", CompFunction},
-	{"eprint", "void eprint(any value)", CompFunction},
-	{"eprintln", "void eprintln(any value)", CompFunction},
-	{"toString", "string toString(any value)", CompFunction},
-	{"len", "int len(any value)", CompFunction},
-	{"readLine", "string? readLine()", CompFunction},
-	{"readFile", "string!IoError readFile(string path)", CompFunction},
-	{"writeFile", "void!IoError writeFile(string path, string content)", CompFunction},
-	{"appendFile", "void!IoError appendFile(string path, string content)", CompFunction},
-	{"fileExists", "bool fileExists(string path)", CompFunction},
-	{"removeFile", "void!IoError removeFile(string path)", CompFunction},
-	{"listDir", "List<string>!IoError listDir(string path)", CompFunction},
-	{"mkdir", "void!IoError mkdir(string path)", CompFunction},
-	{"isDir", "bool isDir(string path)", CompFunction},
-	{"pathJoin", "string pathJoin(string a, string b)", CompFunction},
-	{"parseInt", "int!ParseError parseInt(string s)", CompFunction},
-	{"parseFloat", "float!ParseError parseFloat(string s)", CompFunction},
-	{"args", "List<string> args()", CompFunction},
-	{"getEnv", "string? getEnv(string name)", CompFunction},
-	{"exit", "void exit(int code)", CompFunction},
-	{"nowMs", "int nowMs()", CompFunction},
-	{"sleep", "void sleep(int ms)", CompFunction},
-	{"randInt", "int randInt(int min, int max)", CompFunction},
+	"List", "Map", "Func", "Task", "Chan",
 }
 
 var builtinTypeMethods = map[string][]CompletionItem{
@@ -155,15 +126,6 @@ var builtinTypeMethods = map[string][]CompletionItem{
 		{Label: "Recv", Kind: CompMethod, Detail: "T? Recv()"},
 		{Label: "Close", Kind: CompMethod, Detail: "void Close()"},
 	},
-	"IoError": {
-		{Label: "NotFound", Kind: CompEnumMem, Detail: "IoError.NotFound"},
-		{Label: "PermissionDenied", Kind: CompEnumMem, Detail: "IoError.PermissionDenied"},
-		{Label: "Failed", Kind: CompEnumMem, Detail: "IoError.Failed"},
-	},
-	"ParseError": {
-		{Label: "InvalidFormat", Kind: CompEnumMem, Detail: "ParseError.InvalidFormat"},
-		{Label: "Overflow", Kind: CompEnumMem, Detail: "ParseError.Overflow"},
-	},
 }
 
 func spanToRange(sp token.Span, length int) Range {
@@ -199,10 +161,7 @@ func (s *Server) analyze(uri, src string) *docAnalysis {
 		absFiles:   make(map[string]string),
 	}
 
-	// Register built-in function and method signatures.
-	for _, fn := range builtinFuncs {
-		res.signatures[fn.label] = buildSigInfo(fn.detail)
-	}
+	// Register built-in type method signatures.
 	for tName, methods := range builtinTypeMethods {
 		for _, m := range methods {
 			if m.Kind == CompMethod {
@@ -307,9 +266,6 @@ func (s *Server) loadWithOverlays(entryPath, entrySrc string, absFiles map[strin
 		for _, imp := range file.Imports {
 			targetAbs, targetDisplay, ok := resolveModuleFile(rootDir, curDir, imp.Path)
 			if !ok {
-				if len(imp.Path) > 0 && imp.Path[0] == "std" {
-					continue
-				}
 				if absPath == absEntry {
 					diags = append(diags, Diagnostic{
 						Range:    spanToRange(imp.Span, len(strings.Join(imp.Path, "."))),

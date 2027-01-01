@@ -1,0 +1,35 @@
+@error
+pub enum IoError {
+    NotFound,
+    PermissionDenied,
+    Failed
+}
+
+pub class File {
+    @native("readFile")
+    pub static extern string!IoError ReadAllText(string path);
+
+    @native("writeFile")
+    pub static extern void!IoError WriteAllText(string path, string content);
+
+    @native("appendFile")
+    pub static extern void!IoError AppendAllText(string path, string content);
+
+    @native("fileExists")
+    pub static extern bool Exists(string path);
+
+    @native("removeFile")
+    pub static extern void!IoError Delete(string path);
+
+    @native("listDir")
+    pub static extern List<string>!IoError ListDir(string path);
+
+    @native("mkdir")
+    pub static extern void!IoError CreateDir(string path);
+
+    @native("isDir")
+    pub static extern bool IsDir(string path);
+
+    @native("pathJoin")
+    pub static extern string Join(string a, string b);
+}

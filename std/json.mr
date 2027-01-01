@@ -1,3 +1,5 @@
+use std.conv;
+
 @error
 pub enum JsonError {
     UnexpectedEnd,
@@ -109,7 +111,7 @@ pub JsonValue JsonBool(bool v) {
 pub JsonValue JsonInt(int v) {
     List<JsonValue> emptyArr = [];
     Map<string, JsonValue> emptyObj = {};
-    var f = parseFloat($"{v}") or 0.0;
+    var f = Convert.ToFloat($"{v}") or 0.0;
     return new JsonValue(JsonKind.Number, false, v, f, true, "", emptyArr, emptyObj);
 }
 
@@ -254,12 +256,12 @@ class JsonParser(priv string input) {
             }
         }
         if hasFloat {
-            var f = parseFloat(raw) or err {
+            var f = Convert.ToFloat(raw) or err {
                 fail JsonError.InvalidNumber;
             };
             return JsonNumber(f);
         }
-        var n = parseInt(raw) or err {
+        var n = Convert.ToInt(raw) or err {
             fail JsonError.InvalidNumber;
         };
         return JsonInt(n);

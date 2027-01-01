@@ -1,0 +1,19 @@
+@error
+pub enum ParseError {
+    InvalidFormat,
+    Overflow
+}
+
+pub class Convert {
+    @native("parseInt")
+    pub static extern int!ParseError ToInt(string s);
+
+    @native("parseFloat")
+    pub static extern float!ParseError ToFloat(string s);
+
+    @native("toString")
+    pub static extern string ToString(any value);
+
+    @native("len")
+    pub static extern int Len(any value);
+}

@@ -1,8 +1,11 @@
 use std.io;
 
+use std.io;
+use std.env;
+
 pub void Fail(string msg) {
-    eprintln($"FAIL: {msg}");
-    exit(1);
+    Console.ErrorLine($"FAIL: {msg}");
+    Environment.Exit(1);
 }
 
 pub void AssertTrue(bool cond, string msg = "expected condition to be true") {

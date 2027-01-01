@@ -97,197 +97,7 @@ func New() *Checker {
 		genericIfaces:  make(map[string]*ast.InterfaceDecl),
 		genericFuncs:   make(map[string]*ast.FuncDecl),
 	}
-	c.registerNatives()
 	return c
-}
-
-func (c *Checker) registerNatives() {
-	c.natives["print"] = &ir.FuncSig{
-		Name:       "print",
-		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
-		ReturnType: ir.Void,
-		IsNative:   true,
-	}
-	c.natives["println"] = &ir.FuncSig{
-		Name:       "println",
-		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
-		ReturnType: ir.Void,
-		IsNative:   true,
-	}
-	c.natives["eprint"] = &ir.FuncSig{
-		Name:       "eprint",
-		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
-		ReturnType: ir.Void,
-		IsNative:   true,
-	}
-	c.natives["eprintln"] = &ir.FuncSig{
-		Name:       "eprintln",
-		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
-		ReturnType: ir.Void,
-		IsNative:   true,
-	}
-	c.natives["toString"] = &ir.FuncSig{
-		Name:       "toString",
-		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
-		ReturnType: ir.String,
-		IsNative:   true,
-	}
-	c.natives["len"] = &ir.FuncSig{
-		Name:       "len",
-		Params:     []ir.Param{{Name: "value", Type: ir.Any}},
-		ReturnType: ir.Int,
-		IsNative:   true,
-	}
-
-	// Built-in std.fs error enum and file I/O primitives.
-	ioErrVariants := []string{"NotFound", "PermissionDenied", "Failed"}
-	ioErrMap := make(map[string]int, len(ioErrVariants))
-	for i, v := range ioErrVariants {
-		ioErrMap[v] = i
-	}
-	ioErrType := &ir.Type{Kind: ir.TypeErrorEnum, Name: "IoError", IsError: true}
-	c.prog.Enums["IoError"] = &ir.Enum{
-		Name:       "IoError",
-		Visibility: int(ast.VisPublic),
-		IsError:    true,
-		Variants:   ioErrMap,
-		Order:      ioErrVariants,
-		Type:       ioErrType,
-	}
-
-	c.natives["readFile"] = &ir.FuncSig{
-		Name:       "readFile",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.String, ioErrType),
-		IsNative:   true,
-	}
-	c.natives["writeFile"] = &ir.FuncSig{
-		Name:       "writeFile",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}, {Name: "content", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
-		IsNative:   true,
-	}
-	c.natives["appendFile"] = &ir.FuncSig{
-		Name:       "appendFile",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}, {Name: "content", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
-		IsNative:   true,
-	}
-	c.natives["fileExists"] = &ir.FuncSig{
-		Name:       "fileExists",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}},
-		ReturnType: ir.Bool,
-		IsNative:   true,
-	}
-	c.natives["removeFile"] = &ir.FuncSig{
-		Name:       "removeFile",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
-		IsNative:   true,
-	}
-
-	// Built-in parsing error enum and conversion primitives.
-	parseErrVariants := []string{"InvalidFormat", "Overflow"}
-	parseErrMap := make(map[string]int, len(parseErrVariants))
-	for i, v := range parseErrVariants {
-		parseErrMap[v] = i
-	}
-	parseErrType := &ir.Type{Kind: ir.TypeErrorEnum, Name: "ParseError", IsError: true}
-	c.prog.Enums["ParseError"] = &ir.Enum{
-		Name:       "ParseError",
-		Visibility: int(ast.VisPublic),
-		IsError:    true,
-		Variants:   parseErrMap,
-		Order:      parseErrVariants,
-		Type:       parseErrType,
-	}
-
-	c.natives["parseInt"] = &ir.FuncSig{
-		Name:       "parseInt",
-		Params:     []ir.Param{{Name: "s", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.Int, parseErrType),
-		IsNative:   true,
-	}
-	c.natives["parseFloat"] = &ir.FuncSig{
-		Name:       "parseFloat",
-		Params:     []ir.Param{{Name: "s", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.Float, parseErrType),
-		IsNative:   true,
-	}
-
-	// Built-in CLI / environment / process primitives.
-	c.natives["args"] = &ir.FuncSig{
-		Name:       "args",
-		Params:     nil,
-		ReturnType: ir.NewList(ir.String),
-		IsNative:   true,
-	}
-	c.natives["getEnv"] = &ir.FuncSig{
-		Name:       "getEnv",
-		Params:     []ir.Param{{Name: "name", Type: ir.String}},
-		ReturnType: ir.NewNullable(ir.String),
-		IsNative:   true,
-	}
-	c.natives["exit"] = &ir.FuncSig{
-		Name:       "exit",
-		Params:     []ir.Param{{Name: "code", Type: ir.Int}},
-		ReturnType: ir.Void,
-		IsNative:   true,
-	}
-
-	// Interactive input.
-	c.natives["readLine"] = &ir.FuncSig{
-		Name:       "readLine",
-		Params:     nil,
-		ReturnType: ir.NewNullable(ir.String),
-		IsNative:   true,
-	}
-
-	// Directory and path helpers (std.fs).
-	c.natives["listDir"] = &ir.FuncSig{
-		Name:       "listDir",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.NewList(ir.String), ioErrType),
-		IsNative:   true,
-	}
-	c.natives["mkdir"] = &ir.FuncSig{
-		Name:       "mkdir",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}},
-		ReturnType: ir.NewErrorUnion(ir.Void, ioErrType),
-		IsNative:   true,
-	}
-	c.natives["isDir"] = &ir.FuncSig{
-		Name:       "isDir",
-		Params:     []ir.Param{{Name: "path", Type: ir.String}},
-		ReturnType: ir.Bool,
-		IsNative:   true,
-	}
-	c.natives["pathJoin"] = &ir.FuncSig{
-		Name:       "pathJoin",
-		Params:     []ir.Param{{Name: "a", Type: ir.String}, {Name: "b", Type: ir.String}},
-		ReturnType: ir.String,
-		IsNative:   true,
-	}
-
-	// Time and random primitives.
-	c.natives["nowMs"] = &ir.FuncSig{
-		Name:       "nowMs",
-		Params:     nil,
-		ReturnType: ir.Int,
-		IsNative:   true,
-	}
-	c.natives["sleep"] = &ir.FuncSig{
-		Name:       "sleep",
-		Params:     []ir.Param{{Name: "ms", Type: ir.Int}},
-		ReturnType: ir.Void,
-		IsNative:   true,
-	}
-	c.natives["randInt"] = &ir.FuncSig{
-		Name:       "randInt",
-		Params:     []ir.Param{{Name: "min", Type: ir.Int}, {Name: "max", Type: ir.Int}},
-		ReturnType: ir.Int,
-		IsNative:   true,
-	}
 }
 
 func (c *Checker) addError(span token.Span, format string, args ...any) {
@@ -743,6 +553,8 @@ func (c *Checker) resolveClassHeader(d *ast.ClassDecl) {
 			IsAbstract: md.IsAbstract,
 			IsVirtual:  md.IsVirtual,
 			IsOverride: md.IsOverride,
+			IsExtern:   md.IsExtern,
+			NativeName: md.NativeName,
 			Params:     params,
 			ReturnType: c.resolveType(md.ReturnType),
 		}
@@ -1635,6 +1447,11 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 			if m := c.lookupMethodInHierarchy(c.curClass, ident.Name); m != nil {
 				if m.IsStatic {
 					typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, m.Params, m.Owner+"."+m.Name)
+					if m.IsExtern {
+						r := &ir.Call{FuncName: m.NativeName, IsNative: true, Args: typedArgs}
+						r.Span, r.Type = ex.Span, m.ReturnType
+						return r
+					}
 					r := &ir.Call{FuncName: m.Owner + "." + m.Name, Args: typedArgs}
 					r.Span, r.Type = ex.Span, m.ReturnType
 					return r
@@ -1703,6 +1520,11 @@ func (c *Checker) checkCall(ex *ast.CallExpr, sc *scope) ir.Expr {
 						c.addError(ex.Span, "static method '%s.%s' is not accessible", m.Owner, m.Name)
 					}
 					typedArgs := c.checkCallArgsWithParamsNamed(ex.Args, ex.ArgNames, sc, m.Params, m.Owner+"."+m.Name)
+					if m.IsExtern {
+						r := &ir.Call{FuncName: m.NativeName, IsNative: true, Args: typedArgs}
+						r.Span, r.Type = ex.Span, m.ReturnType
+						return r
+					}
 					r := &ir.Call{FuncName: m.Owner + "." + m.Name, Args: typedArgs}
 					r.Span, r.Type = ex.Span, m.ReturnType
 					return r

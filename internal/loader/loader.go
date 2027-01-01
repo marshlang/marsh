@@ -12,14 +12,6 @@ import (
 	"github.com/marshlang/marsh/internal/parser"
 )
 
-// isBuiltinModule reports whether the import path refers to a built-in virtual module.
-func isBuiltinModule(path []string) bool {
-	if len(path) == 0 {
-		return false
-	}
-	return path[0] == "std"
-}
-
 type state int
 
 const (
@@ -100,9 +92,6 @@ func (l *Loader) visit(absPath, displayPath string) error {
 	for _, imp := range file.Imports {
 		targetAbs, targetDisplay, err := l.resolveImport(curDir, imp)
 		if err != nil {
-			if isBuiltinModule(imp.Path) {
-				continue
-			}
 			return err
 		}
 		if imp.Alias != "" {

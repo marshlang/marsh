@@ -233,7 +233,7 @@ func (s *Server) handleCompletion(params json.RawMessage) CompletionList {
 		return CompletionList{Items: s.dotCompletions(a, recv)}
 	}
 
-	items := make([]CompletionItem, 0, len(marshKeywords)+len(marshTypes)+len(builtinFuncs)+len(a.symbols)+len(a.localSyms)+len(marshSnippets))
+	items := make([]CompletionItem, 0, len(marshKeywords)+len(marshTypes)+len(a.symbols)+len(a.localSyms)+len(marshSnippets))
 	for _, sn := range marshSnippets {
 		items = append(items, sn)
 	}
@@ -242,9 +242,6 @@ func (s *Server) handleCompletion(params json.RawMessage) CompletionList {
 	}
 	for _, t := range marshTypes {
 		items = append(items, CompletionItem{Label: t, Kind: CompClass})
-	}
-	for _, fn := range builtinFuncs {
-		items = append(items, CompletionItem{Label: fn.label, Kind: fn.kind, Detail: fn.detail})
 	}
 	for _, sym := range a.symbols {
 		items = append(items, CompletionItem{Label: sym.Name, Kind: sym.Kind, Detail: sym.Detail})
@@ -326,11 +323,6 @@ func (s *Server) handleHover(params json.RawMessage) *Hover {
 					}
 				}
 			}
-		}
-	}
-	for _, fn := range builtinFuncs {
-		if fn.label == word {
-			return &Hover{Contents: MarkupContent{Kind: "markdown", Value: "```marsh\n" + fn.detail + "\n```"}}
 		}
 	}
 	if a != nil {
